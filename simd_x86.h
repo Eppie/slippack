@@ -11,10 +11,22 @@
 #define SLIPPACK_SSE2 0
 #endif
 
+#if SLIPPACK_SSE2 && defined(__SSSE3__)
+#define SLIPPACK_SSSE3 1
+#else
+#define SLIPPACK_SSSE3 0
+#endif
+
 #if SLIPPACK_SSE2 && defined(__AVX512BW__)
 #define SLIPPACK_AVX512BW 1
 #else
 #define SLIPPACK_AVX512BW 0
+#endif
+
+#if SLIPPACK_AVX512BW && defined(__AVX512VBMI__)
+#define SLIPPACK_AVX512VBMI 1
+#else
+#define SLIPPACK_AVX512VBMI 0
 #endif
 
 #if SLIPPACK_AVX512BW && defined(__AVX512VBMI2__)

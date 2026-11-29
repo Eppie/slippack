@@ -953,7 +953,11 @@ inline void extract_exceptions(View plane, uint8_t base, Bytes &mask, Bytes &val
     auto block = _mm512_loadu_si512(plane.data() + i);
     uint64_t bits = _mm512_cmpneq_epi8_mask(block, constant);
     std::memcpy(mask.data() + i / 8, &bits, sizeof(bits));
-    _mm512_mask_compressstoreu_epi8(values.data() + used, bits, block);
+    // Zen 4 microcodes VPCOMPRESSB with a memory destination. Compress in a
+    // register and store all 64 bytes: used <= start + i, so the store ends
+    // within the plane-sized reservation, and later values overwrite the
+    // zero padding or resize() drops it.
+    _mm512_storeu_si512(values.data() + used, _mm512_maskz_compress_epi8(bits, block));
     used += std::popcount(bits);
   }
 #endif
