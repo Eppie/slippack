@@ -322,6 +322,28 @@ template <bool XOR> static void scan_rev(uint8_t *p, size_t n) {
     c = XOR ? (uint8_t)(p[i] ^ c) : (uint8_t)(p[i] + c);
     p[i] = c;
   }
+#elif SLIPPACK_SSSE3
+  auto combine = [](__m128i a, __m128i b) {
+    return XOR ? _mm_xor_si128(a, b) : _mm_add_epi8(a, b);
+  };
+  const __m128i last = _mm_set1_epi8(15);
+  __m128i carry = _mm_setzero_si128();
+  size_t i = 0;
+  for (; i + 16 <= n; i += 16) {
+    __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p + i));
+    v = combine(v, _mm_slli_si128(v, 1));
+    v = combine(v, _mm_slli_si128(v, 2));
+    v = combine(v, _mm_slli_si128(v, 4));
+    v = combine(v, _mm_slli_si128(v, 8));
+    v = combine(v, carry);
+    carry = _mm_shuffle_epi8(v, last);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(p + i), v);
+  }
+  uint8_t c = uint8_t(_mm_cvtsi128_si32(carry));
+  for (; i < n; i++) {
+    c = XOR ? (uint8_t)(p[i] ^ c) : (uint8_t)(p[i] + c);
+    p[i] = c;
+  }
 #else
   for (size_t i = 1; i < n; i++) {
     p[i] = XOR ? (uint8_t)(p[i] ^ p[i - 1]) : (uint8_t)(p[i] + p[i - 1]);
@@ -977,6 +999,7 @@ void pack_records(std::span<const uint8_t> recs, uint32_t count, uint32_t size, 
 
 // Validate the index plane once, then expand at a fixed field width. Small
 // alphabets fit in NEON lookup tables; large ones use direct scalar gathers.
+// AVX-512 VBMI byte permutes cover every alphabet size.
 template <unsigned W>
 void expand_dictionary(const DictField &f, const uint8_t *indexes, uint32_t count,
                        uint8_t *output) {
@@ -1056,6 +1079,36 @@ void expand_dictionary(const DictField &f, const uint8_t *indexes, uint32_t coun
         for (unsigned b = 0; b < 2; ++b) {
           vst1q_u8(output + size_t(b) * count + i, columns.val[b]);
         }
+      }
+    }
+  }
+#elif SLIPPACK_AVX512VBMI
+  // One byte plane is a 256-entry table in four registers. VPERMT2B looks up
+  // the low seven index bits; index bit 7 selects the upper half.
+  if (count >= 64) {
+    alignas(64) uint8_t tables[W][256] = {};
+    for (unsigned v = 0; v < f.vals.size(); ++v) {
+      for (unsigned b = 0; b < W; ++b) {
+        tables[b][v] = uint8_t(f.vals[v] >> (8 * b));
+      }
+    }
+    __m512i table[W][4];
+    for (unsigned b = 0; b < W; ++b) {
+      for (unsigned q = 0; q < 4; ++q) {
+        table[b][q] = _mm512_load_si512(tables[b] + 64 * q);
+      }
+    }
+    const bool upper = f.vals.size() > 128;
+    for (; i + 64 <= count; i += 64) {
+      auto ids = _mm512_loadu_si512(indexes + i);
+      auto high = _mm512_movepi8_mask(ids);
+      for (unsigned b = 0; b < W; ++b) {
+        auto bytes = _mm512_permutex2var_epi8(table[b][0], ids, table[b][1]);
+        if (upper) {
+          bytes = _mm512_mask_blend_epi8(high, bytes,
+                                         _mm512_permutex2var_epi8(table[b][2], ids, table[b][3]));
+        }
+        _mm512_storeu_si512(output + size_t(b) * count + i, bytes);
       }
     }
   }

@@ -136,12 +136,12 @@ int main() {
     }
   }
   for (unsigned width : {2u, 4u}) {
-    for (unsigned nvals : {1u, 2u, 15u, 16u, 17u, 63u, 64u, 65u, 255u, 256u}) {
+    for (unsigned nvals : {1u, 2u, 15u, 16u, 17u, 63u, 64u, 65u, 127u, 128u, 129u, 255u, 256u}) {
       DictField field{0, uint8_t(width), {}, {}};
       for (unsigned v = 0; v < nvals; ++v) {
         field.vals.push_back(random() & (width == 2 ? 0xffffu : 0xffffffffu));
       }
-      for (unsigned count : {1u, 7u, 15u, 16u, 17u, 31u, 64u, 257u, 1025u}) {
+      for (unsigned count : {1u, 7u, 15u, 16u, 17u, 31u, 63u, 64u, 65u, 128u, 257u, 1025u}) {
         field.idx.resize(count);
         for (auto &v : field.idx) {
           v = random() % nvals;
