@@ -159,11 +159,39 @@ bool parse_slp(std::span<const uint8_t> file, ParsedSlp &out) {
     sizeOf[cmd] = sz;
     if (idxOf[cmd] < 0) {
       idxOf[cmd] = (int16_t)out.streams.size();
-      out.streams.push_back({cmd, (uint32_t)sz, {}, 0});
+      EventStream stream;
+      stream.cmd = cmd;
+      stream.recSize = uint32_t(sz);
+      out.streams.push_back(std::move(stream));
     }
   }
   p += 1 + epSize;
 
+  // While counting, group splittable streams by entity key in first-appearance
+  // order, so the copy below places each record in its final grouped position.
+  // A stream that reaches a 256th key stays in event order.
+  static thread_local std::array<std::array<int16_t, 65536>, 3> groupOf = [] {
+    std::array<std::array<int16_t, 65536>, 3> tables;
+    for (auto &table : tables) {
+      table.fill(-1);
+    }
+    return tables;
+  }();
+  int8_t slotOf[256];
+  for (auto &slot : slotOf) {
+    slot = -1;
+  }
+  int8_t slots = 0;
+  for (auto &st : out.streams) {
+    if (splittable(st.cmd, st.recSize) && slots < 3) {
+      slotOf[st.cmd] = slots++;
+    }
+  }
+  auto forget_keys = [&](EventStream &st) {
+    for (auto key : st.keys) {
+      groupOf[size_t(slotOf[st.cmd])][key] = -1;
+    }
+  };
   {
     uint32_t events = 0;
     for (const uint8_t *q = p; q < end;) {
@@ -172,14 +200,57 @@ bool parse_slp(std::span<const uint8_t> file, ParsedSlp &out) {
       if (sz < 0 || size_t(end - q) <= size_t(sz)) {
         break;
       }
-      ++out.streams[size_t(idxOf[cmd])].count;
+      auto &st = out.streams[size_t(idxOf[cmd])];
+      ++st.count;
       ++events;
+      if (slotOf[cmd] >= 0) {
+        auto &table = groupOf[size_t(slotOf[cmd])];
+        uint16_t key = uint16_t(q[5] << 8 | q[6]);
+        int16_t group = table[key];
+        if (group < 0) {
+          if (st.keys.size() == 255) {
+            forget_keys(st);
+            st.keys = {};
+            st.groupCounts = {};
+            st.selector = Buf();
+            slotOf[cmd] = -1;
+            q += 1 + sz;
+            continue;
+          }
+          group = int16_t(st.keys.size());
+          table[key] = group;
+          st.keys.push_back(key);
+          st.groupCounts.push_back(0);
+        }
+        ++st.groupCounts[size_t(group)];
+        st.selector.put_u8(uint8_t(group));
+      }
       q += 1 + sz;
     }
     out.order.reserve(events);
     for (auto &st : out.streams) {
-      st.records.reserve(size_t(st.count) * st.recSize);
+      if (slotOf[st.cmd] >= 0) {
+        forget_keys(st);
+      }
+      if (st.grouped()) {
+        st.records.resize(size_t(st.count) * st.recSize, uninitialized);
+      } else {
+        st.records.reserve(size_t(st.count) * st.recSize);
+      }
       st.count = 0;
+    }
+  }
+  // Group write cursors, for grouped streams.
+  List<Buffer<size_t>> cursors(out.streams.size());
+  for (size_t s = 0; s < out.streams.size(); ++s) {
+    auto &st = out.streams[s];
+    if (st.grouped()) {
+      cursors[s].resize(st.keys.size(), uninitialized);
+      size_t at = 0;
+      for (size_t g = 0; g < st.keys.size(); ++g) {
+        cursors[s][g] = at;
+        at += size_t(st.groupCounts[g]) * st.recSize;
+      }
     }
   }
   while (p < end) {
@@ -188,8 +259,15 @@ bool parse_slp(std::span<const uint8_t> file, ParsedSlp &out) {
     if (sz < 0 || size_t(end - p) <= size_t(sz)) {
       break; // rest becomes tail
     }
-    auto &st = out.streams[(size_t)idxOf[cmd]];
-    st.records.put_bytes(p + 1, (size_t)sz);
+    size_t s = size_t(idxOf[cmd]);
+    auto &st = out.streams[s];
+    if (st.grouped()) {
+      size_t &at = cursors[s][st.selector[st.count]];
+      std::memcpy(st.records.data() + at, p + 1, size_t(sz));
+      at += size_t(sz);
+    } else {
+      st.records.put_bytes(p + 1, (size_t)sz);
+    }
     st.count++;
     out.order.put_u8(cmd);
     p += 1 + sz;
@@ -215,29 +293,68 @@ bool splittable(uint8_t cmd, uint32_t recSize) {
 // Distances are computed in global event order (the RNG is global), but the
 // varint stream is EMITTED grouped by entity: per-player step counts are far
 // more periodic than the interleaved sequence (measured -21%).
-bool fold_seeds(EventStream &st, uint32_t seedOff, Buf &seedStream, const uint8_t *groupSel,
-                Stats *stats) {
+namespace {
+// Yields a stream's records in event order, whether they are stored in event
+// order or grouped. Records must be requested in sequence.
+class EventOrder {
+public:
+  explicit EventOrder(EventStream &stream) : st(stream) {
+    if (st.grouped()) {
+      cursors.resize(st.keys.size(), uninitialized);
+      size_t at = 0;
+      for (size_t g = 0; g < st.keys.size(); ++g) {
+        cursors[g] = at;
+        at += size_t(st.groupCounts[g]) * st.recSize;
+      }
+    }
+  }
+  uint8_t *next() {
+    size_t at;
+    if (st.grouped()) {
+      size_t &cursor = cursors[st.selector[index]];
+      at = cursor;
+      cursor += st.recSize;
+    } else {
+      at = size_t(index) * st.recSize;
+    }
+    ++index;
+    return st.records.data() + at;
+  }
+
+private:
+  EventStream &st;
+  Buffer<size_t> cursors;
+  uint32_t index = 0;
+};
+} // namespace
+
+bool fold_seeds(EventStream &st, uint32_t seedOff, Buf &seedStream, Stats *stats) {
   if (st.count < 2) {
     return false;
   }
-  auto seed_at = [&](uint32_t i) {
-    return be32(st.records.data() + (size_t)i * st.recSize + seedOff);
-  };
   uint32_t probes = st.count - 1 < 32 ? st.count - 1 : 32, hits = 0;
-  for (uint32_t i = 0; i < probes; i++) {
-    if (lcg_distance(seed_at(i), seed_at(i + 1)) != UINT32_MAX) {
-      hits++;
+  {
+    EventOrder order(st);
+    uint32_t previous = be32(order.next() + seedOff);
+    for (uint32_t i = 0; i < probes; i++) {
+      uint32_t seed = be32(order.next() + seedOff);
+      if (lcg_distance(previous, seed) != UINT32_MAX) {
+        hits++;
+      }
+      previous = seed;
     }
   }
   if (hits * 4 < probes * 3) {
     return false;
   }
 
+  const uint8_t *groupSel = st.grouped() ? st.selector.data() : nullptr;
   Buffer<uint32_t> ks(st.count), raw(st.count);
   uint32_t prev = 0;
   uint8_t maxG = 0;
+  EventOrder order(st);
   for (uint32_t i = 0; i < st.count; i++) {
-    uint8_t *rec = st.records.data() + (size_t)i * st.recSize;
+    uint8_t *rec = order.next();
     uint32_t seed = be32(rec + seedOff);
     ks[i] = i == 0 ? UINT32_MAX : lcg_distance(prev, seed);
     raw[i] = seed;
@@ -378,6 +495,86 @@ uint32_t cross_pred_xor(uint8_t *pre, uint32_t preCount, uint32_t preSize, const
   return cross_pred_records([&](uint32_t i) { return pre + size_t(i) * preSize; }, preCount,
                             [&](uint32_t i) { return post + size_t(i) * postSize; }, postCount,
                             probe, probeMax, pairsOut);
+}
+
+uint32_t cross_pred_streams(EventStream &pre, EventStream &post, bool probe, uint32_t probeMax,
+                            uint32_t *pairsOut) {
+  if (probe) {
+    // The probe reads a prefix of pre-frames and post-frames in event order.
+    uint32_t limit = std::min(pre.count, probeMax);
+    Buffer<uint8_t *> prefix(limit, uninitialized);
+    EventOrder preOrder(pre), postOrder(post);
+    for (auto &record : prefix) {
+      record = preOrder.next();
+    }
+    uint32_t reached = 0;
+    const uint8_t *current = nullptr;
+    return cross_pred_records([&](uint32_t i) { return prefix[i]; }, pre.count,
+                              [&](uint32_t i) {
+                                require(i + 1 >= reached, "cross prediction probe order");
+                                while (reached <= i) {
+                                  current = postOrder.next();
+                                  ++reached;
+                                }
+                                return current;
+                              },
+                              post.count, true, probeMax, pairsOut);
+  }
+  if (pairsOut) {
+    *pairsOut = 0;
+  }
+  EventOrder preOrder(pre);
+  if (!post.grouped()) {
+    uint32_t requested = 0;
+    return cross_pred_records(
+        [&](uint32_t i) {
+          require(i == requested++, "cross prediction order");
+          return preOrder.next();
+        },
+        pre.count, [&](uint32_t i) { return post.records.data() + size_t(i) * post.recSize; },
+        post.count, false, 0, nullptr);
+  }
+  // Pair each entity's k-th pre-frame with its (k-1)-th post-frame, as
+  // cross_pred_records does; grouped post-frames are already in that order.
+  static thread_local std::array<int16_t, 65536> groupOf = [] {
+    std::array<int16_t, 65536> table;
+    table.fill(-1);
+    return table;
+  }();
+  Buffer<const uint8_t *> next(post.keys.size(), uninitialized);
+  Buffer<uint32_t> left(post.keys.size(), uninitialized);
+  Buffer<uint8_t> seen(post.keys.size(), 0);
+  size_t at = 0;
+  for (size_t g = 0; g < post.keys.size(); ++g) {
+    groupOf[post.keys[g]] = int16_t(g);
+    next[g] = post.records.data() + at;
+    left[g] = post.groupCounts[g];
+    at += size_t(post.groupCounts[g]) * post.recSize;
+  }
+  for (uint32_t i = 0; i < pre.count; i++) {
+    uint8_t *p = preOrder.next();
+    int16_t g = groupOf[uint16_t(p[4] << 8 | p[5])];
+    if (g < 0 || !left[size_t(g)]) {
+      continue;
+    }
+    if (!seen[size_t(g)]) {
+      seen[size_t(g)] = 1;
+      continue;
+    }
+    const uint8_t *q = next[size_t(g)];
+    next[size_t(g)] += post.recSize;
+    --left[size_t(g)];
+    for (uint32_t b = 0; b < kLenA; b++) {
+      p[kPreA + b] ^= q[kPostA + b];
+    }
+    for (uint32_t b = 0; b < kLenB; b++) {
+      p[kPreB + b] ^= q[kPostB + b];
+    }
+  }
+  for (auto key : post.keys) {
+    groupOf[key] = -1;
+  }
+  return 0;
 }
 
 // ── PPC branch-target absolutization ────────────────────────────────────────

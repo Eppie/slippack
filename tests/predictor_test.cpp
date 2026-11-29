@@ -117,8 +117,142 @@ static size_t check_probe_pairs() {
   }
   return checks;
 }
+// Store a stream group by group, as parse_slp does for splittable streams.
+static EventStream grouped_copy(const EventStream &st) {
+  EventStream out;
+  out.cmd = st.cmd;
+  out.recSize = st.recSize;
+  out.count = st.count;
+  std::map<unsigned, unsigned> groupOf;
+  for (uint32_t i = 0; i < st.count; ++i) {
+    unsigned k = key(st.records.data() + size_t(i) * st.recSize);
+    auto [it, fresh] = groupOf.emplace(k, unsigned(out.keys.size()));
+    if (fresh) {
+      out.keys.push_back(uint16_t(k));
+      out.groupCounts.push_back(0);
+    }
+    ++out.groupCounts[it->second];
+    out.selector.put_u8(uint8_t(it->second));
+  }
+  for (unsigned g = 0; g < out.keys.size(); ++g) {
+    for (uint32_t i = 0; i < st.count; ++i) {
+      if (out.selector[i] == g) {
+        out.records.put_bytes(st.records.data() + size_t(i) * st.recSize, st.recSize);
+      }
+    }
+  }
+  return out;
+}
+// The grouped layout of event-order records, for comparing results.
+static Bytes regroup(const EventStream &layout, const Bytes &eventOrder) {
+  EventStream st;
+  st.recSize = layout.recSize;
+  st.count = layout.count;
+  st.records.put_bytes(eventOrder.data(), eventOrder.size());
+  return layout.grouped() ? Bytes(grouped_copy(st).records) : Bytes(st.records);
+}
+
+static size_t check_grouped_streams() {
+  std::mt19937 rng(7351);
+  size_t checks = 0, folded = 0;
+  const uint16_t keys[]{0, 1, 257, 65535, 0x1100, 42};
+  for (unsigned a : {2u, 3u, 40u, 300u}) {
+    for (unsigned b : {1u, 2u, 39u, 301u}) {
+      EventStream pre, post;
+      pre.cmd = 0x37;
+      pre.recSize = 66;
+      pre.count = a;
+      post.cmd = 0x38;
+      post.recSize = 84;
+      post.count = b;
+      uint32_t seed = uint32_t(rng());
+      for (unsigned i = 0; i < a; ++i) {
+        uint8_t record[66];
+        for (auto &v : record) {
+          v = uint8_t(rng());
+        }
+        unsigned k = keys[rng() % 6];
+        record[4] = uint8_t(k >> 8);
+        record[5] = uint8_t(k);
+        if (i % 4) {
+          std::memset(record + kPreA, uint8_t(k * 13), kLenA);
+        }
+        seed = rng() % 9 ? lcg_advance(seed, rng() % 3) : uint32_t(rng());
+        word(record + 6, seed);
+        pre.records.put_bytes(record, sizeof(record));
+      }
+      for (unsigned i = 0; i < b; ++i) {
+        uint8_t record[84];
+        for (auto &v : record) {
+          v = uint8_t(rng());
+        }
+        unsigned k = keys[rng() % 4];
+        record[4] = uint8_t(k >> 8);
+        record[5] = uint8_t(k);
+        if (i % 3) {
+          std::memset(record + kPostA, uint8_t(k * 13), kLenA);
+        }
+        post.records.put_bytes(record, sizeof(record));
+      }
+      for (unsigned layout = 0; layout < 4; ++layout) {
+        EventStream p = layout & 1 ? grouped_copy(pre) : pre;
+        EventStream q = layout & 2 ? grouped_copy(post) : post;
+        for (unsigned limit : {1u, 17u, 128u}) {
+          uint32_t pairs = UINT32_MAX, expected_pairs = UINT32_MAX;
+          Bytes before = Bytes(p.records);
+          uint32_t hits = cross_pred_streams(p, q, true, limit, &pairs);
+          uint32_t expected = cross_pred_xor(pre.records.data(), a, 66, post.records.data(), b, 84,
+                                             true, limit, &expected_pairs);
+          check(hits == expected && pairs == expected_pairs, "grouped probe matches");
+          check(Bytes(p.records) == before, "grouped probe leaves records");
+        }
+        Bytes reference = Bytes(pre.records);
+        cross_pred_xor(reference.data(), a, 66, post.records.data(), b, 84, false, 0, nullptr);
+        cross_pred_streams(p, q, false, 0, nullptr);
+        check(Bytes(p.records) == regroup(p, reference), "grouped prediction matches");
+        check(Bytes(q.records) ==
+                  (layout & 2 ? Bytes(grouped_copy(post).records) : Bytes(post.records)),
+              "prediction leaves post-frames");
+      }
+      // Seeds: distances in event order, emitted group by group, bytes zeroed.
+      EventStream g = grouped_copy(pre);
+      Buf seeds;
+      if (fold_seeds(g, 6, seeds)) {
+        Buf expected;
+        Bytes zeroed = Bytes(pre.records);
+        Buffer<uint32_t> steps(a), raw(a);
+        for (unsigned i = 0; i < a; ++i) {
+          raw[i] = be32(pre.records.data() + size_t(i) * 66 + 6);
+          steps[i] = i ? lcg_distance(raw[i - 1], raw[i]) : UINT32_MAX;
+          std::memset(zeroed.data() + size_t(i) * 66 + 6, 0, 4);
+        }
+        for (unsigned group = 0; group < g.keys.size(); ++group) {
+          for (unsigned i = 0; i < a; ++i) {
+            if (g.selector[i] != group) {
+              continue;
+            }
+            if (steps[i] == UINT32_MAX) {
+              varint(expected, kSeedException);
+              expected.put_u32(raw[i]);
+            } else {
+              varint(expected, steps[i]);
+            }
+          }
+        }
+        check(seeds == expected, "grouped seed stream");
+        ++folded;
+        check(Bytes(g.records) == regroup(g, zeroed), "grouped seeds zeroed");
+      }
+      checks += 8;
+    }
+  }
+  check(folded >= 8, "grouped seed folding exercised");
+  return checks;
+}
+
 int main() {
   std::fesetround(FE_TONEAREST);
+  checks += check_grouped_streams();
   std::mt19937 random(821251);
   // Establish that the low-bit phase table covers the entire cycle once.
   uint32_t state = 0;

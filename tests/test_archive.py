@@ -99,6 +99,42 @@ def check_group_partition(work):
         assert packed[0] == packed[1], 'group task scheduling changed compressed output'
 
 
+def check_cross_prediction_layouts(work):
+    # Pre-frames are predicted from post-frames when either stream exceeds 255
+    # entities and stays in event order. Ten entities over twenty frames come
+    # first, so the encoder's probe finds repeated entities and enables it.
+    for extra_pre, extra_post in ((False, True), (True, False), (True, True)):
+        raw = bytearray([0x35, 7, 0x37, 0, 66, 0x38, 0, 84])
+        def frame(index, entity, pre=True, post=True):
+            nonlocal raw
+            body = bytes((entity * 7 + i) % 251 for i in range(14))
+            if pre:
+                record = bytearray(66)
+                struct.pack_into('>iH', record, 0, index, entity)
+                record[10:24] = body
+                raw += bytes([0x37]) + record
+            if post:
+                record = bytearray(84)
+                struct.pack_into('>iH', record, 0, index, entity)
+                record[7:21] = body
+                record[30] = index % 7
+                raw += bytes([0x38]) + record
+        for index in range(20):
+            for entity in range(10):
+                frame(index, entity)
+        for entity in range(10, 300):
+            frame(20, entity, pre=extra_pre, post=extra_post)
+        original = b'{U\x03raw[$U#l' + struct.pack('>I', len(raw)) + raw
+        source = work / f'xpred-{int(extra_pre)}{int(extra_post)}.slp'
+        source.write_bytes(original)
+        for threads in (1, 8):
+            archive = work / f'{source.stem}-{threads}.slpc'
+            run([binary, 'c', '-l', 3, '-T', threads, '-o', archive, source])
+            destination = work / f'{source.stem}-{threads}'
+            run([binary, 'x', '-T', threads, archive, '-d', destination])
+            assert (destination / source.name).read_bytes() == original, source.name
+
+
 def verify(archive, work, expected, fixtures, label):
     assert archive.read_bytes()[:6] == b'SLPC\x01\x01'
     result = run([binary, 'hash', archive, '-T', '2'], text=True)
@@ -167,6 +203,7 @@ def main():
         run([binary, 'c', '-o', declaration, 'declared-only.slp'], cwd=work)
         assert declaration.stat().st_size < 512, 'unused declarations expanded into empty planes'
         check_group_partition(work)
+        check_cross_prediction_layouts(work)
         # Reject unsupported versions/flags before creating extracted files.
         original = golden.read_bytes()
         for version, flags in ([(v, f) for v in (0, *range(2, 17)) for f in (0, 1)]
@@ -179,7 +216,8 @@ def main():
             assert result.returncode == 1 and 'requires v1' in result.stderr
             assert not output.exists()
     print(f'archive integration: frozen v1 fixture, 4 levels, {len(fixtures)} fixtures, '
-          'group partition boundaries, exact hashes/extraction, listing, member selection, '
+          'group partition boundaries, cross-prediction layouts, exact hashes/extraction, '
+          'listing, member selection, '
           'and unsupported-format rejection passed')
 
 

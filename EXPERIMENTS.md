@@ -84,6 +84,10 @@ behind the README's headline numbers.
 - Byte-entropy and run-based presence coding: faster, and larger than the
   two-bit conditional model.
 - Larger match hash tables: setup cost for negligible gain.
+- Persistent match hash tables tagged with a per-matcher base instead of
+  clearing: 150 MB fewer writes per 442 MB encoded, but decoding the tags on
+  every insert or lookup costs 1% to 2% of encode cycles, more than the
+  memory-speed fill it replaces.
 - Packed rANS tables, finer distance slots, and alternative match costs.
 - Branchless and unrolled mask decoding: slower than testing the common
   all-zero and all-one pairs first. On a Ryzen 9 7950X the nibble presence

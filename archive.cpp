@@ -115,7 +115,7 @@ struct RecordWork {
 };
 struct GroupWork {
   uint32_t stream, count;
-  // Each task owns mutation of one disjoint range in its plan's grouped buffer.
+  // Each task owns mutation of one disjoint group range in its stream's records.
   std::span<uint8_t> records;
 };
 struct BlobFrameWork {
@@ -153,7 +153,6 @@ struct FilePlan {
   ParsedSlp slp;
   List<Buf> pieces;
   int curPiece = -1;
-  List<Bytes> grouped; // disjoint, stable record ranges for pack tasks
   Buffer<PackTask> tasks;
   List<PooledStream> pooled;        // records moved out for pooling
   std::atomic<uint32_t> pending{0}; // unfinished tasks
@@ -244,7 +243,6 @@ static void plan_compress(FilePlan &fp, int level) {
     }
   }
   fp.live().put_u8((uint8_t)fp.slp.streams.size());
-  fp.grouped.resize(fp.slp.streams.size());
   EventStream *pre = nullptr, *post = nullptr;
   for (auto &st : fp.slp.streams) {
     if (st.cmd == 0x37) {
@@ -257,17 +255,12 @@ static void plan_compress(FilePlan &fp, int level) {
   bool xpred = false;
   if (pre && post && cross_pred_eligible(pre->recSize, pre->count, post->recSize, post->count)) {
     uint32_t pairs = 0;
-    uint32_t hits =
-        cross_pred_xor(pre->records.data(), pre->count, pre->recSize, post->records.data(),
-                       post->count, post->recSize, /*probe=*/true, 128, &pairs);
+    uint32_t hits = cross_pred_streams(*pre, *post, /*probe=*/true, 128, &pairs);
     if (pairs >= 8 && hits * 2 >= pairs) {
-      cross_pred_xor(pre->records.data(), pre->count, pre->recSize, post->records.data(),
-                     post->count, post->recSize,
-                     /*probe=*/false, 0, nullptr);
+      cross_pred_streams(*pre, *post, /*probe=*/false, 0, nullptr);
       xpred = true;
     }
   }
-  static thread_local Buffer<int16_t> groupOf;
   for (uint32_t s = 0; s < fp.slp.streams.size(); s++) {
     auto &st = fp.slp.streams[s];
     auto *stat = stats ? &stats->byCmd[st.cmd] : nullptr;
@@ -293,40 +286,11 @@ static void plan_compress(FilePlan &fp, int level) {
       st.count = 0;
       continue;
     }
-    // group records by the 2-byte entity key at payload offsets 4-5
-    // (before seed folding: the seed stream is emitted group-ordered)
-    Buffer<uint16_t> keys;
-    Buffer<uint32_t> counts;
-    bool grouped = false;
-    if (splittable(st.cmd, st.recSize) && st.count > 0) {
-      groupOf.assign(65536, -1);
-      grouped = true;
-      for (uint32_t i = 0; i < st.count; i++) {
-        const uint8_t *rec = st.records.data() + (size_t)i * st.recSize;
-        uint16_t key = (uint16_t)(rec[4] << 8 | rec[5]);
-        if (groupOf[key] < 0) {
-          if (keys.size() >= 255) {
-            grouped = false;
-            counts.clear();
-            break;
-          }
-          groupOf[key] = (int16_t)keys.size();
-          keys.push_back(key);
-          counts.push_back(0);
-        }
-        counts[(size_t)groupOf[key]]++;
-      }
-    }
-    Buf selector;
+    // Parsing groups splittable streams by the 2-byte entity key at payload
+    // offsets 4-5; the seed stream is emitted in group order.
+    bool grouped = st.grouped();
     if (grouped) {
       flags |= 1;
-      selector.reserve(st.count);
-      for (uint32_t i = 0; i < st.count; i++) {
-        const uint8_t *rec = st.records.data() + (size_t)i * st.recSize;
-        selector.put_u8((uint8_t)groupOf[(uint16_t)(rec[4] << 8 | rec[5])]);
-      }
-    }
-    if (grouped) {
       if (st.cmd == 0x37 && st.recSize >= 59) {
         flags |= 32;
       }
@@ -334,8 +298,7 @@ static void plan_compress(FilePlan &fp, int level) {
         flags |= 16;
       }
     }
-    if (seedOff &&
-        fold_seeds(st, seedOff, seedStream, grouped ? selector.data() : nullptr, stats)) {
+    if (seedOff && fold_seeds(st, seedOff, seedStream, stats)) {
       flags |= 2;
     }
     {
@@ -359,31 +322,21 @@ static void plan_compress(FilePlan &fp, int level) {
     {
       Buf &b = fp.live();
       size_t before = b.size();
-      small_compress(selector, level, b, slippack_custom::Discrete);
+      small_compress(st.selector, level, b, slippack_custom::Discrete);
       if (stats) {
         stats->selector += b.size() - before;
       }
-      b.put_u8((uint8_t)keys.size());
+      b.put_u8((uint8_t)st.keys.size());
     }
-    // Stable partition in one pass. A task can predict its range in place;
-    // it no longer rescans the full stream or allocates another record copy.
-    auto &groupedRecords = fp.grouped[s];
-    groupedRecords.resize(st.records.size(), uninitialized);
-    Buffer<size_t> offsets(counts.size() + 1, 0);
-    for (size_t g = 0; g < counts.size(); ++g) {
-      offsets[g + 1] = offsets[g] + size_t(counts[g]) * st.recSize;
-    }
-    auto cursors = offsets;
-    for (uint32_t i = 0; i < st.count; ++i) {
-      auto &at = cursors[selector[i]];
-      std::memcpy(groupedRecords.data() + at, st.records.data() + size_t(i) * st.recSize,
-                  st.recSize);
-      at += st.recSize;
-    }
-    st.records = Buf();
-    for (uint32_t g = 0; g < keys.size(); ++g) {
-      auto records = std::span(groupedRecords).subspan(offsets[g], offsets[g + 1] - offsets[g]);
-      fp.tasks.push_back({&fp, fp.defer(), GroupWork{s, counts[g], records}, stat, records.size()});
+    // Parsing stored the records group by group; each task predicts and packs
+    // its own range in place.
+    size_t at = 0;
+    for (uint32_t g = 0; g < st.keys.size(); ++g) {
+      size_t bytes = size_t(st.groupCounts[g]) * st.recSize;
+      auto records = std::span(st.records).subspan(at, bytes);
+      at += bytes;
+      fp.tasks.push_back(
+          {&fp, fp.defer(), GroupWork{s, st.groupCounts[g], records}, stat, records.size()});
     }
   }
 }
@@ -479,7 +432,6 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
       p.data = {};
       p.data.shrink_to_fit();
       p.slp = ParsedSlp();
-      p.grouped.clear();
       {
         std::lock_guard<std::mutex> g(m);
         ++retired;
@@ -960,8 +912,11 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
   for (auto &i : idxOf) {
     i = -1;
   }
+  // Streams are read in event order without a pointer per record: pool and
+  // single-group streams by index, grouped streams through a cursor per group.
   struct Source {
-    Buffer<const uint8_t *> records, predictions;
+    const uint8_t *base = nullptr;
+    Buffer<const uint8_t *> cursors;
     Buffer<size_t> seedCursors;
     uint32_t at = 0, seed = 0, seedOffset = 0;
   };
@@ -975,18 +930,14 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
     }
     idxOf[st.cmd] = int16_t(j);
     rawSize += size_t(st.recSize) * st.count + st.count;
-    src.records.resize(st.count);
     if (st.flags & 8) {
       if (st.poolIdx < 0) {
         fail("corrupt archive (pool ref)");
       }
       auto &pl = pools[size_t(st.poolIdx)];
-      const uint8_t *base = pl.records.data();
+      src.base = pl.records.data();
       if (st.recSize) {
-        base += st.poolOff * st.recSize;
-      }
-      for (unsigned i = 0; i < st.count; ++i) {
-        src.records[i] = st.recSize ? base + size_t(i) * st.recSize : base;
+        src.base += st.poolOff * st.recSize;
       }
     } else {
       if (st.recs.size() != st.gCounts.size()) {
@@ -997,15 +948,24 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
           fail("corrupt archive (group size)");
         }
       }
-      Buffer<uint32_t> used(st.recs.size());
-      for (unsigned i = 0; i < st.count; ++i) {
-        unsigned g = st.flags & 1 ? st.selector[i] : 0;
-        if (g >= used.size() || used[g] >= st.gCounts[g]) {
+      if (st.flags & 1) {
+        Buffer<uint32_t> used(st.recs.size());
+        for (unsigned i = 0; i < st.count; ++i) {
+          unsigned g = st.selector[i];
+          if (g >= used.size() || used[g] >= st.gCounts[g]) {
+            fail("corrupt archive (selector count)");
+          }
+          ++used[g];
+        }
+        src.cursors.resize(st.recs.size(), uninitialized);
+        for (size_t g = 0; g < st.recs.size(); ++g) {
+          src.cursors[g] = st.recs[g].data();
+        }
+      } else if (st.count) {
+        if (st.recs.empty() || st.count > st.gCounts[0]) {
           fail("corrupt archive (selector count)");
         }
-        const uint8_t *base = st.recs[g].data();
-        src.records[i] = st.recSize ? base + size_t(used[g]) * st.recSize : base;
-        ++used[g];
+        src.base = st.recs[0].data();
       }
     }
     if (st.flags & 2) {
@@ -1034,6 +994,18 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
       require(pos == st.seedStream.size(), "corrupt trailing seed bytes");
     }
   }
+  // Cross prediction pairs each entity's k-th pre-frame with its (k-1)-th
+  // post-frame (see cross_pred_records), resolved while assembling.
+  struct CrossPrediction {
+    size_t post = 0;
+    Buffer<int16_t> groupOf; // grouped post-frames: entity key -> group
+    Buffer<const uint8_t *> next;
+    Buffer<uint32_t> left;
+    Buffer<uint8_t> seen;
+    Buffer<uint32_t> heads, chain; // event-order post-frames: per-key chains
+  };
+  List<CrossPrediction> predictions(dp.streams.size());
+  auto key = [](const uint8_t *record) { return uint16_t(record[4] << 8 | record[5]); };
   for (size_t j = 0; j < dp.streams.size(); ++j) {
     auto &pre = dp.streams[j];
     if (!(pre.flags & 4)) {
@@ -1042,46 +1014,72 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
     if (pre.cmd != 0x37 || idxOf[0x38] < 0) {
       fail("corrupt archive (xpred flag)");
     }
-    unsigned postIdx = idxOf[0x38];
-    auto &post = dp.streams[postIdx];
+    auto &cp = predictions[j];
+    cp.post = size_t(idxOf[0x38]);
+    auto &post = dp.streams[cp.post];
     if (!cross_pred_eligible(pre.recSize, pre.count, post.recSize, post.count)) {
       fail("corrupt archive (xpred shape)");
     }
-    auto &predictions = sources[j].predictions;
-    predictions.resize(pre.count, nullptr);
-    static thread_local std::array<uint32_t, 65536> heads{};
-    static thread_local std::array<bool, 65536> seen{};
-    Buffer<uint32_t> next(post.count, uninitialized);
-    Buffer<uint16_t> keys;
-    keys.reserve(std::min<uint32_t>(65536, post.count));
-    for (unsigned i = post.count; i-- > 0;) {
-      const uint8_t *q = sources[postIdx].records[i];
-      uint16_t k = uint16_t(q[4] << 8 | q[5]);
-      if (!heads[k]) {
-        keys.push_back(k);
-        seen[k] = false;
+    cp.seen.resize(65536, 0);
+    if (post.flags & 1) {
+      // A group holds one entity, in event order: its key is its first record's.
+      cp.groupOf.resize(65536, -1);
+      cp.next.resize(post.recs.size(), uninitialized);
+      cp.left.resize(post.recs.size(), uninitialized);
+      for (size_t g = 0; g < post.recs.size(); ++g) {
+        cp.next[g] = post.recs[g].data();
+        cp.left[g] = post.gCounts[g];
+        if (post.gCounts[g]) {
+          auto &group = cp.groupOf[key(post.recs[g].data())];
+          if (group >= 0) {
+            fail("corrupt archive (xpred groups)");
+          }
+          group = int16_t(g);
+        }
       }
-      next[i] = heads[k];
-      heads[k] = i + 1;
-    }
-    for (unsigned i = 0; i < pre.count; ++i) {
-      const uint8_t *p = sources[j].records[i];
-      uint16_t k = uint16_t(p[4] << 8 | p[5]);
-      if (!heads[k]) {
-        continue;
+    } else {
+      const uint8_t *base = sources[cp.post].base;
+      cp.heads.resize(65536, 0);
+      cp.chain.resize(post.count, uninitialized);
+      for (unsigned i = post.count; i-- > 0;) {
+        uint16_t k = key(base + size_t(i) * post.recSize);
+        cp.chain[i] = cp.heads[k];
+        cp.heads[k] = i + 1;
       }
-      if (!seen[k]) {
-        seen[k] = true;
-        continue;
-      }
-      unsigned at = heads[k] - 1;
-      predictions[i] = sources[postIdx].records[at];
-      heads[k] = next[at];
-    }
-    for (auto k : keys) {
-      heads[k] = 0;
     }
   }
+  // The post-frame that predicts a pre-frame, or null.
+  auto partner = [&](CrossPrediction &cp, const uint8_t *record) -> const uint8_t * {
+    auto &post = dp.streams[cp.post];
+    uint16_t k = key(record);
+    if (post.flags & 1) {
+      int16_t g = cp.groupOf[k];
+      if (g < 0 || !cp.left[size_t(g)]) {
+        return nullptr;
+      }
+      if (!cp.seen[k]) {
+        cp.seen[k] = 1;
+        return nullptr;
+      }
+      const uint8_t *q = cp.next[size_t(g)];
+      cp.next[size_t(g)] += post.recSize;
+      --cp.left[size_t(g)];
+      if (key(q) != k) {
+        fail("corrupt archive (xpred key)");
+      }
+      return q;
+    }
+    if (!cp.heads[k]) {
+      return nullptr;
+    }
+    if (!cp.seen[k]) {
+      cp.seen[k] = 1;
+      return nullptr;
+    }
+    uint32_t at = cp.heads[k] - 1;
+    cp.heads[k] = cp.chain[at];
+    return sources[cp.post].base + size_t(at) * post.recSize;
+  };
   auto &out = dp.outData;
   out.resize(dp.prefix.size() + rawSize + dp.suffix.out.size(), uninitialized);
   uint8_t *dest = out.data();
@@ -1106,8 +1104,14 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
       fail("corrupt archive (order count)");
     }
     *dest++ = cmd;
+    const uint8_t *record = src.base ? src.base + size_t(i) * st.recSize : nullptr;
+    if (!src.cursors.empty()) {
+      auto &cursor = src.cursors[st.selector[i]];
+      record = cursor;
+      cursor += st.recSize;
+    }
     if (st.recSize) {
-      memcpy(dest, src.records[i], st.recSize);
+      memcpy(dest, record, st.recSize);
     }
     if (src.seedOffset) {
       unsigned g = st.flags & 1 ? st.selector[i] : 0;
@@ -1129,8 +1133,8 @@ static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
       p[2] = src.seed >> 8;
       p[3] = src.seed;
     }
-    if (!src.predictions.empty()) {
-      if (const uint8_t *q = src.predictions[i]) {
+    if (st.flags & 4) {
+      if (const uint8_t *q = partner(predictions[size_t(j)], dest)) {
         for (unsigned k = 0; k < kLenA; ++k) {
           dest[kPreA + k] ^= q[kPostA + k];
         }
