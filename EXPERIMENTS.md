@@ -84,6 +84,11 @@ behind the README's headline numbers.
 - Byte-entropy and run-based presence coding: faster, and larger than the
   two-bit conditional model.
 - Larger match hash tables: setup cost for negligible gain.
+- Decoding records straight into their output rows instead of per-stream
+  buffers copied during assembly: 5% more instructions (a second walk over
+  events and a copy per row) and scattered predictor passes made decoding 6%
+  to 10% slower on one thread and 22% slower on sixteen, where group tasks
+  write neighboring rows of the same cache lines. Peak memory fell 5% to 20%.
 - Persistent match hash tables tagged with a per-matcher base instead of
   clearing: 150 MB fewer writes per 442 MB encoded, but decoding the tags on
   every insert or lookup costs 1% to 2% of encode cycles, more than the
