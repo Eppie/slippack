@@ -86,7 +86,14 @@ behind the README's headline numbers.
 - Larger match hash tables: setup cost for negligible gain.
 - Packed rANS tables, finer distance slots, and alternative match costs.
 - Branchless and unrolled mask decoding: slower than testing the common
-  all-zero and all-one pairs first.
+  all-zero and all-one pairs first. On a Ryzen 9 7950X the nibble presence
+  decoder also resists AVX-512 symbol search, branchless renormalization, and
+  a register-held reader: each is within 1% of the branchy loop, and the
+  fully branchless loop is 4% to 9% slower despite 23% fewer mispredictions.
+  Speculation through the history chain beats computing it.
+- Mapping 64 KiB to 1 MiB buffers in a size-class slab: decoding keeps a whole
+  wave live, so few blocks recycle, and glibc's heap reuses these sizes with
+  fewer page faults.
 - Two-axis input caches save bytes at an unmeasured speed cost.
 
 The [generalization study](benchmarks/2026-11-12-generalization/README.md) lists
@@ -108,6 +115,18 @@ the encoder speed experiments rejected at level 3.
   [build study](benchmarks/2026-11-11-profiled-release/README.md).
 - **Scalar and SIMD builds write identical archives**, as do arm64 and x86-64
   builds.
+- **Page faults cost more than they appear to.** User-mode profiles miss them:
+  under WSL2, a single-thread decode of 351 replays spent 37% to 50% of its
+  wall time in the kernel faulting in fresh output memory. Buffers larger
+  than 1 MiB now come from huge-page mappings recycled through per-size free
+  lists, which nearly halves decode page faults.
+- **Taking large blocks away from glibc stops it adapting.** glibc raises its
+  mmap and trim thresholds as large chunks are freed; without them it trimmed
+  and refaulted its heap for every file, so repeated decoding took 6.5 times
+  the page faults. Setting the thresholds it would have reached removes that.
+  Offsetting mapped buffers to avoid cache-set aliasing measured no change.
+- **Zen 4 microcodes `VPCOMPRESSB` with a memory destination.** Compressing
+  into a register and storing all 64 bytes removed 83% of a hot loop's cycles.
 - **A gain on one corpus overstates the gain on new sources.** Two builds that
   cleared a 10% encoding target on development data reached 5% and 8% on
   held-out files. Speed claims need a held-out set and enough repetitions to

@@ -40,7 +40,7 @@ int main() {
   rejects([] { gecko_dictionary(2); });
   // Exercise simultaneous first use of the immutable encoder index.
   std::array<Buf, 8> encoded;
-  std::vector<std::thread> threads;
+  List<std::thread> threads;
   for (auto &result : encoded) {
     threads.emplace_back([&result, dict] { result = gecko_dictionary_encode(dict); });
   }
@@ -98,7 +98,7 @@ int main() {
     check(skip_packed(scanner, 516, 80).size() == packed.size(), "extended packet scanner");
     scanner.done();
     Reader reader(packed);
-    OutputBytes restored;
+    Bytes restored;
     unpack_records(reader, 80, 516, restored);
     reader.done();
     check(std::equal(input.begin(), input.end(), restored.begin(), restored.end()),

@@ -42,7 +42,7 @@ struct DecodeOptions {
   // form, so "a/b" selects a file stored as "./a/b". A name absent from the
   // archive is an error. Only the selected files and the shared pools they
   // reference are decoded; the output limit applies to the selected files.
-  std::vector<std::string> members;
+  List<std::string> members;
 };
 struct Statistics {
   std::array<uint64_t, 256> by_command{};
@@ -64,7 +64,7 @@ struct EncodeResult {
 };
 struct DecodedFile {
   std::string name;
-  OutputBytes bytes;
+  Bytes bytes;
 };
 struct EntryInfo {
   std::string name;
@@ -72,7 +72,7 @@ struct EntryInfo {
   std::string sha1;
 };
 struct DecodeResult {
-  std::vector<EntryInfo> entries;
+  List<EntryInfo> entries;
   uint64_t original_bytes = 0;
 };
 // The sink may run concurrently and receives ownership of each complete file.

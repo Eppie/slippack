@@ -13,7 +13,6 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
-#include <vector>
 #if defined(__aarch64__) && !defined(SLIPPACK_CUSTOM_SCALAR)
 #include <arm_neon.h>
 #endif
@@ -22,7 +21,10 @@
 #include "simd_x86.h"
 
 namespace slippack_custom {
-using Bytes = std::vector<uint8_t>;
+using slippack::Buffer;
+using slippack::Bytes;
+using slippack::List;
+using slippack::uninitialized;
 using View = std::span<const uint8_t>;
 enum Profile : uint8_t {
   Generic,
@@ -59,7 +61,7 @@ static_assert(EncoderBits == 10 && std::has_single_bit(unsigned(ProfileCount)));
 // A lease takes the entire cache so nested calls cannot alias live scratch.
 // Retain at most 1 MiB per type and thread, discarding larger one-off buffers.
 template <class T> struct Scratch {
-  using Storage = std::vector<T, slippack::OutputAllocator<T>>;
+  using Storage = slippack::Buffer<T>;
   static Storage &cache() {
     static thread_local Storage value;
     return value;
@@ -69,7 +71,7 @@ template <class T> struct Scratch {
     // The old lease may have left entries uninitialized. Keep its allocation,
     // but never relocate those entries if the new request needs more capacity.
     data.clear();
-    data.resize(size);
+    data.resize(size, slippack::uninitialized);
   }
   Scratch(const Scratch &) = delete;
   Scratch &operator=(const Scratch &) = delete;

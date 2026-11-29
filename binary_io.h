@@ -1,4 +1,5 @@
 #pragma once
+#include "containers.h"
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -6,10 +7,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace slippack {
-using Bytes = std::vector<uint8_t>;
+using Bytes = Buffer<uint8_t>;
 using View = std::span<const uint8_t>;
 struct Error : std::runtime_error {
   using std::runtime_error::runtime_error;
@@ -126,19 +126,5 @@ inline uint32_t be32(const uint8_t *p) {
 inline uint16_t be16(const uint8_t *p) {
   return uint16_t(p[0]) << 8 | p[1];
 }
-// Destinations are filled completely before observation; avoid a redundant zero pass.
-template <class T> struct OutputAllocator : std::allocator<T> {
-  using value_type = T;
-  OutputAllocator() = default;
-  template <class U> OutputAllocator(const OutputAllocator<U> &) noexcept {}
-  template <class U> void construct(U *p) { ::new (static_cast<void *>(p)) U; }
-  template <class U, class... Args>
-    requires(sizeof...(Args) > 0)
-  void construct(U *p, Args &&...args) {
-    std::construct_at(p, std::forward<Args>(args)...);
-  }
-  template <class U> bool operator==(const OutputAllocator<U> &) const noexcept { return true; }
-};
-using OutputBytes = std::vector<uint8_t, OutputAllocator<uint8_t>>;
 
 } // namespace slippack

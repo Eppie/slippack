@@ -357,15 +357,15 @@ template <bool XOR> static void scan_rev(uint8_t *p, size_t n) {
 // the memory access pattern cache-friendly.
 static const float *xlog2x_lut() {
   constexpr uint32_t N = 1 << 15;
-  static float *lut = [] {
-    float *t = new float[N + 1];
+  static const Buffer<float> lut = [] {
+    Buffer<float> t(N + 1, uninitialized);
     t[0] = 0.f;
     for (uint32_t c = 1; c <= N; c++) {
       t[c] = (float)c * std::log2f((float)c);
     }
     return t;
   }();
-  return lut;
+  return lut.data();
 }
 
 // Return the transform with the lowest estimated order-0 entropy.
@@ -487,7 +487,7 @@ struct U16Lookup {
   }
 };
 
-void sort_dictionaries(std::vector<DictField> &fields) {
+void sort_dictionaries(List<DictField> &fields) {
   for (auto &f : fields) {
     if (f.vals.size() < 2) {
       continue;
@@ -520,7 +520,7 @@ void sort_dictionaries(std::vector<DictField> &fields) {
 
 // Values are shuffled per field. Modes 2/3 predict the previous byte in each
 // plane; mode 4 predicts the previous whole big-endian field before shuffling.
-Buf dictionary_forward(const std::vector<DictField> &fields, uint8_t transform) {
+Buf dictionary_forward(const List<DictField> &fields, uint8_t transform) {
   Buf result;
   size_t bytes = 0;
   for (const auto &f : fields) {
@@ -556,8 +556,7 @@ Buf dictionary_forward(const std::vector<DictField> &fields, uint8_t transform) 
   return result;
 }
 
-void dictionary_reverse(std::span<const uint8_t> data, uint8_t transform,
-                        std::vector<DictField> &fields) {
+void dictionary_reverse(std::span<const uint8_t> data, uint8_t transform, List<DictField> &fields) {
   size_t at = 0;
   for (auto &f : fields) {
     for (unsigned b = 0; b < f.width; ++b) {
@@ -636,18 +635,18 @@ void pack_records(std::span<const uint8_t> recs, uint32_t count, uint32_t size, 
   Buf planes;
   transpose_fwd(recs, count, size, planes);
 
-  std::vector<DictField> fields;
-  std::vector<uint8_t> widthAt(size, 0); // field width at start offset
+  List<DictField> fields;
+  Buffer<uint8_t> widthAt(size, 0); // field width at start offset
   if (count >= 64) {
-    std::vector<uint8_t> covered(size, 0), constant(size, 0);
-    std::vector<unsigned> alphabets(size, 0);
+    Buffer<uint8_t> covered(size, 0), constant(size, 0);
+    Buffer<unsigned> alphabets(size, 0);
     constexpr unsigned limit = 128;
     for (unsigned o = 0; o < size; ++o) {
       constant[o] = slippack_custom::is_constant({planes.data() + size_t(o) * count, count});
     }
     Buf idxPlane;
     // Preserve complete semantic fields before considering sliding windows.
-    std::vector<std::pair<unsigned, unsigned>> trials;
+    List<std::pair<unsigned, unsigned>> trials;
     trials.reserve(size_t(size) * 2 + 16);
     for (unsigned offset : semantic_fields(cmd)) {
       if (offset + 4 <= size) {
@@ -950,7 +949,7 @@ void pack_records(std::span<const uint8_t> recs, uint32_t count, uint32_t size, 
   if (dictionaryTransform) {
     blob.put_bytes(dictionary.data(), dictionary.size());
   }
-  std::vector<uint8_t> profiles;
+  Buffer<uint8_t> profiles;
   for (uint32_t offset = 0; offset < size;) {
     bool constant = false;
     if (widthAt[offset]) {
@@ -1124,7 +1123,7 @@ void expand_dictionary(const DictField &f, const uint8_t *indexes, uint32_t coun
 // One metadata parser is used for scanning and decoding. Views borrow the
 // archive, and dictionary descriptors own their small value tables.
 struct RecordPacket {
-  std::vector<DictField> fields;
+  List<DictField> fields;
   uint32_t planes;
   uint8_t dictionary_transform;
   View dictionary_frame, selectors, plane_frame;
@@ -1156,11 +1155,11 @@ static RecordPacket read_record_packet(Reader &r, uint32_t size, uint64_t count)
     }
     return {{}, 0, 0, {}, {}, frame, extension, id, original};
   }
-  std::vector<DictField> fields(nFields);
+  List<DictField> fields(nFields);
   uint32_t nOut = size;
   uint8_t dictionaryTransform = 0;
   uint32_t dictionaryBytes = 0;
-  std::vector<bool> covered(size, false);
+  Buffer<bool> covered(size, false);
   for (size_t j = 0; j < fields.size(); ++j) {
     auto &f = fields[j];
     f.width = r.u8();
@@ -1251,13 +1250,13 @@ void unpack_records(Reader &r, uint32_t count, uint32_t size, RecordBuffer &reco
 
   // Expand and transpose one cache-sized block, avoiding a full-sized plane
   // allocation and its extra memory traffic.
-  std::vector<const DictField *> fieldAt(size, nullptr);
+  Buffer<const DictField *> fieldAt(size, nullptr);
   for (auto &f : fields) {
     fieldAt[f.offset] = &f;
   }
   static const unsigned block = 512;
-  OutputBytes planes(size_t(std::min(block, count)) * size);
-  records.resize(size_t(count) * size);
+  Bytes planes(size_t(std::min(block, count)) * size, uninitialized);
+  records.resize(size_t(count) * size, uninitialized);
   for (unsigned at = 0; at < count; at += block) {
     unsigned take = std::min(block, count - at);
     size_t srcAt = 0;
@@ -1292,7 +1291,7 @@ void unpack_records(Reader &r, uint32_t count, uint32_t size, RecordBuffer &reco
 int cmd_selftest() {
   std::mt19937 rng(1234);
   auto rnd = [&](size_t n) {
-    std::vector<uint8_t> v(n);
+    Buffer<uint8_t> v(n);
     for (auto &b : v) {
       b = (uint8_t)rng();
     }
@@ -1319,7 +1318,7 @@ int cmd_selftest() {
           }
         }
       }
-      std::vector<uint8_t> back(recs.size());
+      Buffer<uint8_t> back(recs.size());
       transpose_rev(planes, count, size, back.data());
       check(memcmp(back.data(), recs.data(), recs.size()) == 0, "transpose_rev", count, size);
     }
@@ -1372,7 +1371,7 @@ int cmd_selftest() {
                                {1, 9},
                                {6000, 1},
                                {70, 12}}) {
-      std::vector<uint8_t> recs((size_t)count * size);
+      Buffer<uint8_t> recs((size_t)count * size);
       uint32_t v = 12345;
       for (uint32_t i = 0; i < count; i++) {
         for (uint32_t j = 0; j < size; j++) {
@@ -1393,7 +1392,7 @@ int cmd_selftest() {
         Buf blob;
         pack_records(recs, count, size, level, blob, nullptr);
         Reader r{blob.data(), blob.data() + blob.size()};
-        std::vector<uint8_t> back;
+        Buffer<uint8_t> back;
         unpack_records(r, count, size, back);
         check(back == recs, "pack/unpack roundtrip", count, size);
       }
@@ -1411,6 +1410,5 @@ View skip_packed(Reader &r, uint32_t size, uint64_t count) {
 template void expand_dictionary<2>(const DictField &, const uint8_t *, uint32_t, uint8_t *);
 template void expand_dictionary<4>(const DictField &, const uint8_t *, uint32_t, uint8_t *);
 template void unpack_records<Bytes>(Reader &, uint32_t, uint32_t, Bytes &);
-template void unpack_records<OutputBytes>(Reader &, uint32_t, uint32_t, OutputBytes &);
 
 } // namespace slippack

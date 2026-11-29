@@ -7,6 +7,7 @@ gives the exact command and build it used.
 |---|---|
 | [`benchmark.py`](benchmark.py) | Compares a baseline and a candidate runner on one manifest of replays. Runs one warmup, then randomly interleaved repetitions at each level and worker count, and writes every timing sample, per-file size, and input, source, and binary hash to a JSON report. |
 | [`cpp_runner.cpp`](cpp_runner.cpp) | The runner `benchmark.py` drives. It links against `libslippack.a`, loads the manifest's replays into RAM, and encodes and decodes one replay per archive. File reading and byte comparison are outside its timers. Built with `-DBENCH_SLIPPC`, it wraps slippc instead. |
+| [`profile_runner.cpp`](profile_runner.cpp) | Single-worker encode or decode loop for profilers. Inputs load into RAM first; with `PERF_CTL_FIFO` and `PERF_ACK_FIFO` set to the FIFOs passed to `perf record` or `perf stat -D -1 --control fifo:CTL,ACK`, counting covers only the timed loop. `write` mode stores one archive per replay for later `decode` runs. |
 | [`build_competitors.sh`](build_competitors.sh) | Fetches slpz and slippc at pinned commits and builds their runners into `build/single-file-study/`. |
 | [`rust/`](rust/) | Runner for slpz and Peppi, with locked dependencies. |
 

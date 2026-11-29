@@ -37,7 +37,7 @@ std::string archive_name(std::string_view name) {
   require(!result.empty() && name.back() != '/', "unsafe archive path");
   return result;
 }
-static void validate_names(const std::vector<std::string> &names) {
+static void validate_names(const List<std::string> &names) {
   std::set<std::string> files(names.begin(), names.end());
   require(files.size() == names.size(), "duplicate archive path");
   for (const auto &name : names) {
@@ -70,7 +70,7 @@ static void pack_blob(std::span<const uint8_t> data, int level, Buf &blob,
   Buf flat, ppc;
   custom_frame(data, flat, slippack_custom::Generic, level);
   if (data.size() >= 65536) {
-    std::vector<uint8_t> xf(data.begin(), data.end());
+    Buffer<uint8_t> xf(data.begin(), data.end());
     ppc_branch_xform(xf.data(), xf.size() / 4, false);
     custom_frame(xf, ppc, slippack_custom::Generic, level);
   }
@@ -85,7 +85,7 @@ static void pack_blob(std::span<const uint8_t> data, int level, Buf &blob,
 }
 
 // Modes 0, 2 and 4 are single custom frames; mode 3 is chunked below.
-static std::vector<uint8_t> unpack_blob(Reader &r) {
+static Buffer<uint8_t> unpack_blob(Reader &r) {
   uint8_t mode = r.u8();
   if (mode == 0) {
     return custom_unframe(r);
@@ -149,13 +149,13 @@ struct FilePlan {
   std::string storedName;
   uint64_t origSize = 0;
   uint64_t poolBudget = 0;
-  std::vector<uint8_t> data;
+  Buffer<uint8_t> data;
   ParsedSlp slp;
-  std::vector<Buf> pieces;
+  List<Buf> pieces;
   int curPiece = -1;
-  std::vector<OutputBytes> grouped; // disjoint, stable record ranges for pack tasks
-  std::vector<PackTask> tasks;
-  std::vector<PooledStream> pooled; // records moved out for pooling
+  List<Bytes> grouped; // disjoint, stable record ranges for pack tasks
+  Buffer<PackTask> tasks;
+  List<PooledStream> pooled;        // records moved out for pooling
   std::atomic<uint32_t> pending{0}; // unfinished tasks
 
   Buf &live() {
@@ -194,7 +194,7 @@ static void plan_blob(FilePlan &fp, std::span<const uint8_t> data, int level,
       auto sample = data.first(std::min<size_t>(data.size(), 256 << 10));
       Buf a, bx;
       custom_frame(sample, a);
-      std::vector<uint8_t> xf(sample.begin(), sample.end());
+      Buffer<uint8_t> xf(sample.begin(), sample.end());
       ppc_branch_xform(xf.data(), xf.size() / 4, false);
       custom_frame(xf, bx);
       xform = bx.size() < a.size() ? 1 : 0;
@@ -267,7 +267,7 @@ static void plan_compress(FilePlan &fp, int level) {
       xpred = true;
     }
   }
-  static thread_local std::vector<int16_t> groupOf;
+  static thread_local Buffer<int16_t> groupOf;
   for (uint32_t s = 0; s < fp.slp.streams.size(); s++) {
     auto &st = fp.slp.streams[s];
     auto *stat = stats ? &stats->byCmd[st.cmd] : nullptr;
@@ -295,8 +295,8 @@ static void plan_compress(FilePlan &fp, int level) {
     }
     // group records by the 2-byte entity key at payload offsets 4-5
     // (before seed folding: the seed stream is emitted group-ordered)
-    std::vector<uint16_t> keys;
-    std::vector<uint32_t> counts;
+    Buffer<uint16_t> keys;
+    Buffer<uint32_t> counts;
     bool grouped = false;
     if (splittable(st.cmd, st.recSize) && st.count > 0) {
       groupOf.assign(65536, -1);
@@ -368,8 +368,8 @@ static void plan_compress(FilePlan &fp, int level) {
     // Stable partition in one pass. A task can predict its range in place;
     // it no longer rescans the full stream or allocates another record copy.
     auto &groupedRecords = fp.grouped[s];
-    groupedRecords.resize(st.records.size());
-    std::vector<size_t> offsets(counts.size() + 1, 0);
+    groupedRecords.resize(st.records.size(), uninitialized);
+    Buffer<size_t> offsets(counts.size() + 1, 0);
     for (size_t g = 0; g < counts.size(); ++g) {
       offsets[g + 1] = offsets[g] + size_t(counts[g]) * st.recSize;
     }
@@ -443,8 +443,8 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
   const auto [level, threads] = std::pair{options.level, options.threads};
   Stats counters;
   Stats *stats = options.collect_stats ? &counters : nullptr;
-  std::vector<FilePlan> plans(inputs.size());
-  std::vector<std::string> names;
+  List<FilePlan> plans(inputs.size());
+  List<std::string> names;
   for (size_t i = 0; i < inputs.size(); ++i) {
     require(bool(inputs[i].load), "missing input loader");
     plans[i].input = &inputs[i];
@@ -471,7 +471,7 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
     // Guards every scheduling variable below; each change is followed by a wake.
     std::mutex m;
     std::condition_variable wake;
-    std::vector<PackTask *> ready;
+    Buffer<PackTask *> ready;
     auto heapCmp = [](PackTask *a, PackTask *b) { return a->est < b->est; };
     size_t nextFile = 0, loading = 0, planned = 0, retired = 0;
     bool aborted = false;
@@ -572,7 +572,7 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
     Buf records;
     Buf packed;
   };
-  std::vector<Pool> pools;
+  List<Pool> pools;
   auto pool_for = [&](const PooledStream &ps) -> Pool & {
     for (auto &q : pools) {
       if (q.cmd == ps.cmd && q.recSize == ps.recSize) {
@@ -584,7 +584,7 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
   };
   // Size each pool first, so concatenation never regrows a large buffer.
   {
-    std::vector<size_t> bytes;
+    Buffer<size_t> bytes;
     for (auto &p : plans) {
       for (auto &ps : p.pooled) {
         size_t index = size_t(&pool_for(ps) - pools.data());
@@ -679,10 +679,10 @@ EncodeResult encode_archive(std::span<const ArchiveInput> inputs, const EncodeOp
 // seeds and cross-frame residuals during final reconstruction, verify, write.
 struct BlobPlan {
   uint8_t mode = 0, xform = 0;
-  std::span<const uint8_t> span;                // modes 0/2/4, including mode byte
-  std::vector<std::span<const uint8_t>> chunks; // mode 3 frames
-  std::vector<std::vector<uint8_t>> chunkOut;
-  std::vector<uint8_t> out;
+  std::span<const uint8_t> span;           // modes 0/2/4, including mode byte
+  Buffer<std::span<const uint8_t>> chunks; // mode 3 frames
+  List<Buffer<uint8_t>> chunkOut;
+  Buffer<uint8_t> out;
 };
 
 struct DecStream {
@@ -692,10 +692,10 @@ struct DecStream {
   int poolIdx = -1;
   uint64_t poolOff = 0; // record offset of this file's slice in the pool
   View seedFrame, selectorFrame;
-  std::vector<uint8_t> seedStream, selector;
-  std::vector<uint32_t> gCounts;
-  std::vector<std::span<const uint8_t>> spans; // 1 if ungrouped, else per group
-  std::vector<OutputBytes> recs;               // task outputs
+  Buffer<uint8_t> seedStream, selector;
+  Buffer<uint32_t> gCounts;
+  Buffer<std::span<const uint8_t>> spans; // 1 if ungrouped, else per group
+  List<Bytes> recs;                       // task outputs
 };
 
 struct DecPlan {
@@ -707,17 +707,17 @@ struct DecPlan {
   std::span<const uint8_t> prefix, ep;
   BlobPlan suffix, tail;
   View orderFrame;
-  std::vector<uint8_t> order;
-  std::vector<DecStream> streams;
-  OutputBytes outData;
+  Buffer<uint8_t> order;
+  List<DecStream> streams;
+  Bytes outData;
   std::atomic<uint32_t> pending{0};
   void release() {
     // note: `vec = {}` binds the initializer_list overload — it empties the
     // vector but KEEPS capacity; swap with a temporary actually deallocates
-    OutputBytes().swap(outData);
+    Bytes().swap(outData);
     streams.clear();
     streams.shrink_to_fit();
-    std::vector<uint8_t>().swap(order);
+    Buffer<uint8_t>().swap(order);
     suffix = BlobPlan();
     tail = BlobPlan();
   }
@@ -727,7 +727,7 @@ struct DecPool {
   uint8_t cmd = 0;
   uint32_t recSize = 0, total = 0;
   std::span<const uint8_t> span;
-  OutputBytes records;
+  Bytes records;
   uint64_t cursor = 0;
 };
 
@@ -840,7 +840,7 @@ static void scan_decompress(DecPlan &dp, const DecodeLimits &limits, MetadataBud
       st.selectorFrame = side_frame();
       require(frame_size(st.selectorFrame) == st.count, "corrupt selector size");
       uint8_t groups = r.u8();
-      metadata.claim(uint64_t(groups) * (sizeof(View) + sizeof(OutputBytes) + 96));
+      metadata.claim(uint64_t(groups) * (sizeof(View) + sizeof(Bytes) + 96));
       uint64_t count = 0;
       for (unsigned g = 0; g < groups; ++g) {
         auto n = r.u32();
@@ -947,7 +947,7 @@ static void finish_blob(BlobPlan &bp) {
 // Copy grouped records straight into their final event positions. Small
 // source/prediction pointers let RNG and cross-frame restoration happen while
 // the destination record is still hot in cache.
-static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
+static void assemble_decompress(DecPlan &dp, List<DecPool> &pools) {
   if (dp.raw) {
     if (dp.outData.size() != dp.origSize) {
       fail("size mismatch for " + dp.storedName);
@@ -961,11 +961,11 @@ static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
     i = -1;
   }
   struct Source {
-    std::vector<const uint8_t *> records, predictions;
-    std::vector<size_t> seedCursors;
+    Buffer<const uint8_t *> records, predictions;
+    Buffer<size_t> seedCursors;
     uint32_t at = 0, seed = 0, seedOffset = 0;
   };
-  std::vector<Source> sources(dp.streams.size());
+  List<Source> sources(dp.streams.size());
   size_t rawSize = 1 + dp.ep.size() + dp.tail.out.size();
   for (size_t j = 0; j < dp.streams.size(); ++j) {
     auto &st = dp.streams[j];
@@ -997,7 +997,7 @@ static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
           fail("corrupt archive (group size)");
         }
       }
-      std::vector<uint32_t> used(st.recs.size());
+      Buffer<uint32_t> used(st.recs.size());
       for (unsigned i = 0; i < st.count; ++i) {
         unsigned g = st.flags & 1 ? st.selector[i] : 0;
         if (g >= used.size() || used[g] >= st.gCounts[g]) {
@@ -1051,8 +1051,8 @@ static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
     predictions.resize(pre.count, nullptr);
     static thread_local std::array<uint32_t, 65536> heads{};
     static thread_local std::array<bool, 65536> seen{};
-    std::unique_ptr<uint32_t[]> next(new uint32_t[post.count]);
-    std::vector<uint16_t> keys;
+    Buffer<uint32_t> next(post.count, uninitialized);
+    Buffer<uint16_t> keys;
     keys.reserve(std::min<uint32_t>(65536, post.count));
     for (unsigned i = post.count; i-- > 0;) {
       const uint8_t *q = sources[postIdx].records[i];
@@ -1083,7 +1083,7 @@ static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
     }
   }
   auto &out = dp.outData;
-  out.resize(dp.prefix.size() + rawSize + dp.suffix.out.size());
+  out.resize(dp.prefix.size() + rawSize + dp.suffix.out.size(), uninitialized);
   uint8_t *dest = out.data();
   auto append = [&](std::span<const uint8_t> part) {
     if (!part.empty()) {
@@ -1156,9 +1156,9 @@ static void assemble_decompress(DecPlan &dp, std::vector<DecPool> &pools) {
 }
 
 struct Directory {
-  std::vector<DecPool> pools;
-  std::vector<DecPlan> plans;
-  std::vector<std::string> names; // canonical, unique, and conflict-free
+  List<DecPool> pools;
+  List<DecPlan> plans;
+  List<std::string> names; // canonical, unique, and conflict-free
 };
 
 // Walks pool and file headers, skipping every payload by its stored length.
@@ -1179,7 +1179,7 @@ static void read_directory(View arc, const DecodeLimits &limits, MetadataBudget 
           "pool count exceeds limit or directory");
   metadata.claim(uint64_t(nPools) * (sizeof(DecPool) + 64));
   auto &pools = directory.pools;
-  pools = std::vector<DecPool>(nPools);
+  pools = List<DecPool>(nPools);
   uint64_t poolBytes = 0;
   std::set<std::pair<uint8_t, uint32_t>> poolKeys;
   for (auto &pl : pools) {
@@ -1196,7 +1196,7 @@ static void read_directory(View arc, const DecodeLimits &limits, MetadataBudget 
   uint32_t n = r.u32();
   require(n <= limits.files && n <= r.remaining() / 21, "file count exceeds limit or directory");
   metadata.claim(uint64_t(n) * (sizeof(DecPlan) + sizeof(EntryInfo) + sizeof(std::string) + 192));
-  directory.plans = std::vector<DecPlan>(n);
+  directory.plans = List<DecPlan>(n);
   directory.names.reserve(n);
   for (auto &dp : directory.plans) {
     uint32_t nameLen = r.u32();
@@ -1242,7 +1242,7 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
 
   // Selected files in archive order. Every file is still scanned below: a
   // pooled stream's slice starts where the preceding files' slices end.
-  std::vector<uint32_t> chosen;
+  Buffer<uint32_t> chosen;
   if (options.members.empty()) {
     chosen.resize(plans.size());
     for (uint32_t i = 0; i < chosen.size(); ++i) {
@@ -1262,7 +1262,7 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
       fail("archive member not found: " + *wanted.begin());
     }
   }
-  std::vector<uint32_t> entryOf(plans.size(), UINT32_MAX);
+  Buffer<uint32_t> entryOf(plans.size(), UINT32_MAX);
   result.entries.reserve(chosen.size());
   for (auto index : chosen) {
     auto &dp = plans[index];
@@ -1308,7 +1308,7 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
   for (const auto &pool : pools) {
     require(pool.cursor == pool.total, "corrupt unused pool records");
   }
-  std::vector<uint8_t> poolNeeded(pools.size(), 0);
+  Buffer<uint8_t> poolNeeded(pools.size(), 0);
   for (auto index : chosen) {
     for (const auto &st : plans[index].streams) {
       if (st.poolIdx >= 0) {
@@ -1357,7 +1357,7 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
     }
     parallel_for(next - first, threads,
                  [&](size_t i) { prepare_file(plans[chosen[first + i]], metadata); });
-    std::vector<DecTask> tasks;
+    List<DecTask> tasks;
     for (size_t index = first; index < next; ++index) {
       auto &dp = plans[chosen[index]];
       size_t before = tasks.size();

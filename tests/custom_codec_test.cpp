@@ -88,22 +88,19 @@ static size_t check_presence_histograms() {
   return checks;
 }
 
-struct ScratchRelocationProbe {
-  static inline unsigned relocations = 0;
-  ScratchRelocationProbe() = default;
-  ScratchRelocationProbe(const ScratchRelocationProbe &) { ++relocations; }
-  ScratchRelocationProbe(ScratchRelocationProbe &&) noexcept { ++relocations; }
-};
-
 static void check_scratch_leases() {
+  // Scratch storage is a Buffer, which accepts only trivially copyable values,
+  // so a lease cannot run constructors on stale entries; clearing before
+  // growth means none are copied either.
   {
-    Scratch<ScratchRelocationProbe> first(4);
+    Scratch<uint16_t> first(4);
+    std::fill(first.data.begin(), first.data.end(), 7);
   }
-  const size_t larger = Scratch<ScratchRelocationProbe>::cache().capacity() + 1;
+  const size_t larger = Scratch<uint16_t>::cache().capacity() + 1;
   {
-    Scratch<ScratchRelocationProbe> grown(larger);
+    Scratch<uint16_t> grown(larger);
+    require(grown.data.size() == larger && grown.data.capacity() >= larger, "scratch growth");
   }
-  require(ScratchRelocationProbe::relocations == 0, "relocated stale scratch entries");
 
   uint32_t *outer_pointer;
   {

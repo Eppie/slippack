@@ -10,7 +10,6 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
-#include <vector>
 
 using namespace slippack;
 using Clock = std::chrono::steady_clock;
@@ -42,8 +41,8 @@ int main(int argc, char **argv) try {
   if (!manifest) {
     throw Error("cannot open manifest");
   }
-  std::vector<Bytes> inputs;
-  std::vector<std::string> names;
+  List<Bytes> inputs;
+  List<std::string> names;
   std::unordered_map<std::string, size_t> indexes;
   uint64_t raw = 0;
   std::string path;
@@ -59,14 +58,14 @@ int main(int argc, char **argv) try {
     names.push_back(std::move(name));
     raw += inputs.back().size();
   }
-  std::vector<ArchiveInput> sources;
+  List<ArchiveInput> sources;
   for (size_t i = 0; i < inputs.size(); ++i) {
     sources.push_back({names[i], [&, i] { return inputs[i]; }});
   }
   std::cout << "{\"ready\":true,\"files\":" << inputs.size() << ",\"raw_bytes\":" << raw << "}"
             << std::endl;
 
-  std::unordered_map<std::string, std::vector<Bytes>> references;
+  std::unordered_map<std::string, List<Bytes>> references;
   std::string grouping;
   while (std::cin >> grouping) {
     if (grouping != "separate" && grouping != "grouped") {
@@ -81,9 +80,9 @@ int main(int argc, char **argv) try {
         expected.push_back(read_bytes(reference_dir / (std::to_string(i) + ".slpc")));
       }
     }
-    std::vector<Bytes> compressed(count);
-    std::vector<OutputBytes> restored(inputs.size());
-    std::vector<unsigned> seen(inputs.size());
+    List<Bytes> compressed(count);
+    List<Bytes> restored(inputs.size());
+    Buffer<unsigned> seen(inputs.size());
     EncodeOptions encode_options;
     encode_options.level = 3;
     encode_options.threads = 1;

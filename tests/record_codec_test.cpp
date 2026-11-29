@@ -146,7 +146,7 @@ int main() {
         for (auto &v : field.idx) {
           v = random() % nvals;
         }
-        std::vector<uint8_t> expected(count * width), actual(expected.size());
+        Buffer<uint8_t> expected(count * width), actual(expected.size());
         for (unsigned b = 0; b < width; ++b) {
           for (unsigned i = 0; i < count; ++i) {
             expected[b * count + i] = uint8_t(field.vals[field.idx[i]] >> (b * 8));
@@ -158,14 +158,14 @@ int main() {
           expand_dictionary<4>(field, field.idx.data(), count, actual.data());
         }
         check(actual == expected, "dictionary expansion");
-        std::vector<DictField> sorted{field};
+        List<DictField> sorted{field};
         sort_dictionaries(sorted);
         for (unsigned i = 0; i < count; ++i) {
           check(sorted[0].vals[sorted[0].idx[i]] == field.vals[field.idx[i]], "sort/remap");
         }
       }
       for (uint8_t transform = 1; transform <= 4; ++transform) {
-        std::vector<DictField> fields{field}, restored{field};
+        List<DictField> fields{field}, restored{field};
         auto bytes = dictionary_forward(fields, transform);
         std::fill(restored[0].vals.begin(), restored[0].vals.end(), 0);
         dictionary_reverse(bytes, transform, restored);
@@ -194,7 +194,7 @@ int main() {
         auto span = skip_packed(scanner, width);
         check(span.size() == packet.size(), "dictionary scanner");
         Reader reader{packet.data(), packet.data() + packet.size()};
-        std::vector<uint8_t> records;
+        Buffer<uint8_t> records;
         unpack_records(reader, field.idx.size(), width, records);
         check(reader.p == reader.end, "dictionary framing");
         for (size_t i = 0; i < field.idx.size(); ++i) {
@@ -205,7 +205,7 @@ int main() {
           auto fail = [&](Buf broken) {
             rejects([&] {
               Reader r{broken.data(), broken.data() + broken.size()};
-              std::vector<uint8_t> out;
+              Buffer<uint8_t> out;
               unpack_records(r, field.idx.size(), width, out);
             });
           };
@@ -227,7 +227,7 @@ int main() {
         auto broken = field.idx;
         broken.back() = nvals;
         rejects([&] {
-          std::vector<uint8_t> out(broken.size() * width);
+          Buffer<uint8_t> out(broken.size() * width);
           if (width == 2) {
             expand_dictionary<2>(field, broken.data(), broken.size(), out.data());
           } else {
@@ -239,8 +239,8 @@ int main() {
   }
 
   // Mixed fields, 2-byte arithmetic wrap, and reset at field boundaries.
-  std::vector<DictField> fields{{0, 2, {65535, 0, 32768, 1}, {}},
-                                {2, 4, {0xffffffffu, 0, 0x7fc01234u, 1}, {}}};
+  List<DictField> fields{{0, 2, {65535, 0, 32768, 1}, {}},
+                         {2, 4, {0xffffffffu, 0, 0x7fc01234u, 1}, {}}};
   for (uint8_t transform = 1; transform <= 4; ++transform) {
     auto packed = dictionary_forward(fields, transform), original = packed;
     auto result = fields;
@@ -255,7 +255,7 @@ int main() {
   rejects([&] {
     const uint8_t bad[] = {2, 2, 0, 0, 0, 12, 34, 2, 1, 0, 0, 56, 78};
     Reader r{bad, bad + sizeof(bad)};
-    std::vector<uint8_t> out;
+    Buffer<uint8_t> out;
     unpack_records(r, 64, 4, out);
   });
   printf("record codec: %zu checks passed\n", checks);

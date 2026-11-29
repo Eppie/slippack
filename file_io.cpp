@@ -204,7 +204,7 @@ struct ExtractionWriter::Impl {
   uint64_t queued_bytes = 0;
   bool done = false;
   std::exception_ptr error;
-  std::vector<JoiningThread> writers;
+  List<JoiningThread> writers;
   Impl(const fs::path &directory, Overwrite overwrite)
       : root(open_directory(directory, true)), policy(overwrite) {
     try {

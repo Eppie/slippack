@@ -10,7 +10,7 @@ namespace slippack_custom {
 inline Bytes ans_candidate(View input, View contexts) {
   const unsigned nc = contexts.empty() ? 1 : ProfileCount;
   require(contexts.empty() || contexts.size() == input.size(), "custom context shape");
-  std::vector<Model> models(nc);
+  Buffer<Model> models(nc);
   for (size_t i = 0; i < input.size(); ++i) {
     unsigned c = contexts.empty() ? 0 : contexts[i];
     require(c < nc, "custom context ID");
@@ -80,7 +80,7 @@ template <unsigned precision>
 inline Bytes ans_decode_precision(Reader &r, uint32_t n, View contexts, unsigned nc,
                                   bool compact_models) {
   const unsigned scale = 1u << precision;
-  std::vector<Model> models(nc);
+  Buffer<Model> models(nc);
   Bytes lookup(nc * scale);
   for (unsigned c = 0; c < nc; ++c) {
     auto &m = models[c];
@@ -252,7 +252,7 @@ struct Match {
 };
 template <bool Fast> struct MatcherImpl {
   View data;
-  std::vector<uint32_t> head;
+  Buffer<uint32_t> head;
   Scratch<uint32_t> previous;
   std::array<uint32_t, 4096> short_head;
   unsigned depth, hash_shift, recent_limit;
@@ -410,14 +410,14 @@ inline Bytes lz_encode_impl(View input, View profiles, uint32_t stride, LzOption
   // A single semantic class always merges into the generic context model.
   // Avoid materializing a label for every literal in that case.
   const bool varied_contexts = different != 0;
-  slippack::OutputBytes literals(input.size()), residuals, contexts;
+  Bytes literals(input.size(), slippack::uninitialized), residuals, contexts;
   Bytes litlengths, lengths, distances;
   size_t literal_count = 0;
   if (prepare_prediction) {
-    residuals.resize(input.size());
+    residuals.resize(input.size(), slippack::uninitialized);
   }
   if (varied_contexts) {
-    contexts.resize(input.size());
+    contexts.resize(input.size(), slippack::uninitialized);
   }
   litlengths.reserve(input.size() / 8 + 1);
   lengths.reserve(input.size() / 8);
@@ -557,7 +557,7 @@ inline Bytes lz_decode(Reader &r, uint32_t n, View profiles = {}, uint32_t strid
   struct Token {
     uint32_t literals, length, distance;
   };
-  std::vector<Token> tokens;
+  Buffer<Token> tokens;
   tokens.reserve(size_t(matches) + 1);
   std::array<uint32_t, 4> recent{1, 2, 3, 4};
   size_t pos = 0, total_literals = 0;
@@ -978,7 +978,7 @@ inline Bytes masked_encode(View rich, uint32_t count, View profiles, LzOptions o
   const bool needs_masks =
       count < 1024 || std::count(profiles.begin(), profiles.end(), FloatLow) < 4;
   values.reserve(rich.size() + 8);
-  std::vector<size_t> value_counts;
+  Buffer<size_t> value_counts;
   value_counts.reserve(profiles.size());
   if (needs_masks) {
     masks.resize(width * profiles.size());
@@ -1234,7 +1234,7 @@ inline Bytes decode_planes(View packed, uint32_t expected) {
   uint32_t count = r.var();
   require(uint64_t(planes) * count == expected && planes <= 65535, "custom plane dimensions");
   Bytes output(expected), profiles;
-  std::vector<uint32_t> indexes;
+  Buffer<uint32_t> indexes;
   for (uint32_t j = 0; j < planes; ++j) {
     unsigned mode = r.byte();
     if (mode == 1) {

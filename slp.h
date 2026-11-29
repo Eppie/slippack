@@ -37,7 +37,7 @@ struct ParsedSlp {
   std::span<const uint8_t> prefix, suffix, tail;
   std::span<const uint8_t> payloadsEvent; // 0x35 payload, verbatim
   Buf order;                              // command byte per event
-  std::vector<EventStream> streams;
+  List<EventStream> streams;
 };
 
 constexpr uint32_t kSeedException = kSeedCap + 1;

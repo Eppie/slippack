@@ -66,7 +66,7 @@ struct PresenceTable {
 inline Bytes encode_presence(View masks, uint32_t count, View profiles, View refs) {
   size_t planes = profiles.size(), width = (size_t(count) + 7) / 8;
   std::array<std::array<uint32_t, 2>, 256> hist{};
-  std::vector<uint16_t> trace;
+  Buffer<uint16_t> trace;
   trace.reserve((size_t(count) + 1) / 2 * planes);
   for (size_t j = 0; j < planes; ++j) {
     size_t src = refs[j] ? (j - refs[j]) * width : 0;
@@ -117,8 +117,8 @@ inline Bytes encode_presence(View masks, uint32_t count, View profiles, View ref
   for (unsigned c = 0; c < nc; ++c) {
     varint(out, probs[c]);
   }
-  std::vector<PresenceTable> tables(256u << split);
-  std::vector<uint8_t> used(256u << split, 0);
+  Buffer<PresenceTable> tables(256u << split);
+  Buffer<uint8_t> used(256u << split, 0);
   uint32_t state[4] = {1u << 23, 1u << 23, 1u << 23, 1u << 23};
   Bytes bytes;
   for (size_t t = trace.size(); t-- > 0;) {
@@ -158,8 +158,8 @@ inline Bytes decode_presence(Reader &r, uint32_t count, View profiles, View refs
     require(x >= (1u << 23) && x < (1u << 31), "presence state");
   }
   Bytes masks(width * planes, 0);
-  std::vector<PresenceTable> tables(256u << split);
-  std::vector<uint8_t> used(256u << split, 0);
+  Buffer<PresenceTable> tables(256u << split);
+  Buffer<uint8_t> used(256u << split, 0);
   size_t t = 0;
   for (size_t j = 0; j < planes; ++j) {
     size_t src = refs[j] ? (j - refs[j]) * width : 0;
@@ -383,13 +383,13 @@ inline Bytes encode_presence4(View masks, uint32_t count, View profiles, View re
   auto &probs = candidates[split];
   Bytes out = std::move(headers[split]);
   Scratch<NibbleEncoderTable> tables(1024u << split);
-  std::vector<uint8_t> used(1024u << split, 0);
+  Buffer<uint8_t> used(1024u << split, 0);
   uint32_t state[4] = {1u << 23, 1u << 23, 1u << 23, 1u << 23};
   // The state is below 2^31 and the smallest renormalization limit is 2^15,
   // so at most two bytes are emitted per nibble. Fill backward in final order.
   size_t symbols = (size_t(count) + 3) / 4 * planes;
-  std::unique_ptr<uint8_t[]> bytes(new uint8_t[symbols * 2]);
-  uint8_t *end = bytes.get() + symbols * 2, *write = end;
+  Bytes bytes(symbols * 2, uninitialized);
+  uint8_t *end = bytes.data() + symbols * 2, *write = end;
   // Recover history directly from the source masks while walking backward;
   // no per-symbol trace buffer is needed.
   const size_t nibbles = (size_t(count) + 3) / 4;
@@ -543,8 +543,8 @@ inline Bytes decode_presence4(Reader &r, uint32_t count, View profiles, View ref
     require(x >= (1u << 23) && x < (1u << 31), "presence state");
   }
   Bytes masks(width * planes, 0);
-  std::unique_ptr<NibbleDecoderTable[]> tables(new NibbleDecoderTable[1024u << split]);
-  std::vector<uint8_t> used(1024u << split, 0);
+  Buffer<NibbleDecoderTable> tables(1024u << split, uninitialized);
+  Buffer<uint8_t> used(1024u << split, 0);
   size_t t = 0;
   unsigned cached_key = UINT32_MAX, first_frequency = 0, last_start = 0;
   const NibbleDecoderTable *cached_model = nullptr;

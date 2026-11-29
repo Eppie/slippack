@@ -67,7 +67,7 @@ static Bytes side_event_replay() {
 }
 static void check_pool_budget() {
   auto payload = side_event_replay();
-  std::vector<ArchiveInput> inputs;
+  List<ArchiveInput> inputs;
   for (unsigned i = 0; i < 3; ++i) {
     inputs.push_back({"pooled-" + std::to_string(i) + ".slp", [&] { return payload; }});
   }
@@ -113,7 +113,7 @@ static void check_pool_budget() {
 int main() {
   check_pool_budget();
   Bytes payload{'a', 'b', 'c'};
-  std::vector<ArchiveInput> inputs;
+  List<ArchiveInput> inputs;
   std::atomic<unsigned> loads{0};
   for (unsigned i = 0; i < 80; ++i) {
     inputs.push_back({"folder/file-" + std::to_string(i), [&] {
@@ -173,13 +173,13 @@ int main() {
   a.get();
   b.get();
   ++checks;
-  std::vector<ArchiveInput> recursive{{"recursive", [&] {
-                                         auto inner = decode_archive(packed.bytes);
-                                         if (inner.entries.size() != inputs.size()) {
-                                           std::abort();
-                                         }
-                                         return payload;
-                                       }}};
+  List<ArchiveInput> recursive{{"recursive", [&] {
+                                  auto inner = decode_archive(packed.bytes);
+                                  if (inner.entries.size() != inputs.size()) {
+                                    std::abort();
+                                  }
+                                  return payload;
+                                }}};
   auto nested = encode_archive(recursive);
   check(decode_archive(nested.bytes).entries.size() == 1, "recursive caller");
   std::fesetround(FE_DOWNWARD);
@@ -261,7 +261,7 @@ int main() {
   // Loaders never overlap beyond the limit, and the output does not depend on it.
   for (size_t limit : {size_t(1), size_t(2), size_t(64)}) {
     std::atomic<unsigned> active{0}, peak{0};
-    std::vector<ArchiveInput> gated;
+    List<ArchiveInput> gated;
     for (unsigned i = 0; i < 80; ++i) {
       gated.push_back({"folder/file-" + std::to_string(i), [&] {
                          unsigned now = ++active, seen = peak.load();
@@ -308,7 +308,7 @@ int main() {
   // the order, spelling, or repetition of the request.
   auto select = decode;
   select.members = {"folder/file-7", "./folder/file-3", "folder//file-7"};
-  std::vector<std::string> selected;
+  List<std::string> selected;
   auto subset = decode_archive(packed.bytes, select, [&](DecodedFile file) {
     if (!std::equal(file.bytes.begin(), file.bytes.end(), payload.begin(), payload.end())) {
       std::abort();
@@ -317,7 +317,7 @@ int main() {
     selected.push_back(file.name);
   });
   std::sort(selected.begin(), selected.end());
-  check(selected == std::vector<std::string>{"folder/file-3", "folder/file-7"}, "selected sink");
+  check(selected == List<std::string>{"folder/file-3", "folder/file-7"}, "selected sink");
   check(subset.entries.size() == 2 && subset.original_bytes == 6 &&
             subset.entries[0].name == "folder/file-3" && subset.entries[1].name == "folder/file-7",
         "selected entries in archive order");

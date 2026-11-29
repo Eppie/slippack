@@ -139,7 +139,7 @@ int run(int argc, char **argv) {
   Overwrite overwrite = Overwrite::Refuse;
   bool progress = isatty(STDERR_FILENO), progressChosen = false, flatten = false, verbose = false;
   uint64_t strip = 0;
-  std::vector<fs::path> paths;
+  List<fs::path> paths;
   bool positional = false;
   for (int i = 2; i < argc; ++i) {
     std::string argument = argv[i];
@@ -243,7 +243,7 @@ int run(int argc, char **argv) {
                 "default output is an input file; choose a different filename with -o");
       }
     }
-    std::vector<ArchiveInput> inputs;
+    List<ArchiveInput> inputs;
     Progress report(progress, "read", paths.size());
     for (const auto &path : paths) {
       inputs.push_back({source_name(path), [path, &report] {

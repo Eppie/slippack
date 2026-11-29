@@ -198,7 +198,7 @@ bool parse_slp(std::span<const uint8_t> file, ParsedSlp &out) {
   // The original declaration table is already preserved in payloadsEvent.
   // An unused declaration needs no stream packet, selectors, or plane models.
   // Keep zero-width streams when actual command-only events were observed.
-  std::erase_if(out.streams, [](const EventStream &st) { return st.count == 0; });
+  erase_if(out.streams, [](const EventStream &st) { return st.count == 0; });
   return true;
 }
 
@@ -233,7 +233,7 @@ bool fold_seeds(EventStream &st, uint32_t seedOff, Buf &seedStream, const uint8_
     return false;
   }
 
-  std::vector<uint32_t> ks(st.count), raw(st.count);
+  Buffer<uint32_t> ks(st.count), raw(st.count);
   uint32_t prev = 0;
   uint8_t maxG = 0;
   for (uint32_t i = 0; i < st.count; i++) {
@@ -286,11 +286,11 @@ static uint32_t cross_pred_records(Pre pre, uint32_t preCount, Post post, uint32
                                    bool probe, uint32_t probeMax, uint32_t *pairsOut) {
   static thread_local std::array<uint32_t, 65536> keyIdx{};
   static thread_local std::array<bool, 65536> occ{};
-  std::vector<uint16_t> keys;
+  Buffer<uint16_t> keys;
   if (probe) {
     uint32_t limit = std::min(preCount, probeMax);
     keys.reserve(std::min<uint32_t>(65536, limit));
-    std::vector<uint32_t> next_pre(limit);
+    Buffer<uint32_t> next_pre(limit);
     // Request only the post records consumed by the sampled pre prefix.
     for (uint32_t i = limit; i-- > 0;) {
       const uint8_t *p = pre(i);
@@ -325,7 +325,7 @@ static uint32_t cross_pred_records(Pre pre, uint32_t preCount, Post post, uint32
     return hits;
   }
   keys.reserve(std::min<uint32_t>(65536, postCount));
-  std::unique_ptr<uint32_t[]> next(new uint32_t[postCount]);
+  Buffer<uint32_t> next(postCount, uninitialized);
   for (uint32_t i = postCount; i-- > 0;) {
     const uint8_t *q = post(i);
     uint16_t k = uint16_t(q[4] << 8 | q[5]);
@@ -751,7 +751,7 @@ static void input_predict_impl(uint8_t *data, uint32_t count, uint32_t size) {
   constexpr unsigned bits = 12;
   unsigned slots = 1u << bits;
   unsigned axes = 1 + (size > 63) + (size > 64) + (size > 65);
-  std::vector<uint64_t> pair(axes * slots, UINT64_MAX);
+  Buffer<uint64_t> pair(axes * slots, UINT64_MAX);
 
   auto map = [](uint8_t *r) {
     for (unsigned off : {24u, 28u, 32u, 36u}) {

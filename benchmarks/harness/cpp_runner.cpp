@@ -5,6 +5,7 @@
 #include "../../archive.h"
 #include "../../platform.h"
 #endif
+#include "../../containers.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -19,17 +20,17 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
-#include <vector>
 
-using Buffer = std::vector<uint8_t>;
+using Bytes = slippack::Buffer<uint8_t>;
+using slippack::List;
 #ifdef BENCH_SLIPPC
-using DecodedBuffer = Buffer;
+using DecodedBuffer = Bytes;
 #else
-using DecodedBuffer = slippack::OutputBytes;
+using DecodedBuffer = slippack::Bytes;
 #endif
 using Clock = std::chrono::steady_clock;
 
-Buffer encode(const Buffer &input, const std::string &name, int level) {
+Bytes encode(const Bytes &input, const std::string &name, int level) {
 #ifdef BENCH_SLIPPC
   // Advertised support ends at 3.12.0. Do not feed newer layouts to its
   // fixed-size event transforms; report these as outside supported coverage.
@@ -53,7 +54,7 @@ Buffer encode(const Buffer &input, const std::string &name, int level) {
   unsigned size = codec->saveToBuff(&raw);
   std::unique_ptr<char[]> owner(raw);
   auto packed = slip::compressWithLzma(raw, size, level);
-  return Buffer(packed.begin(), packed.end());
+  return Bytes(packed.begin(), packed.end());
 #else
   slippack::ArchiveInput file{name, [&] { return input; }};
   slippack::EncodeOptions options;
@@ -63,7 +64,7 @@ Buffer encode(const Buffer &input, const std::string &name, int level) {
 #endif
 }
 
-DecodedBuffer decode(const Buffer &input) {
+DecodedBuffer decode(const Bytes &input) {
 #ifdef BENCH_SLIPPC
   auto raw = slip::decompressWithLzma(input.data(), input.size());
   auto codec = std::make_unique<slip::Compressor>(0);
@@ -74,7 +75,7 @@ DecodedBuffer decode(const Buffer &input) {
   char *out = nullptr;
   auto size = codec->saveToBuff(&out);
   std::unique_ptr<char[]> owner(out);
-  return Buffer(out, out + size);
+  return Bytes(out, out + size);
 #else
   DecodedBuffer output;
   slippack::decode_archive(input, {},
@@ -94,7 +95,7 @@ template <class Fn> void workers(size_t count, unsigned threads, Fn fn) {
       fn(i);
     }
   };
-  std::vector<std::thread> pool;
+  List<std::thread> pool;
   for (unsigned i = 1; i < threads; ++i) {
     pool.emplace_back(work);
   }
@@ -113,8 +114,8 @@ int main(int argc, char **argv) {
   slip::Compressor::readLegacyGeckoCodes();
 #endif
   std::ifstream manifest(argv[1]);
-  std::vector<Buffer> inputs;
-  std::vector<std::string> names;
+  List<Bytes> inputs;
+  List<std::string> names;
   std::string path;
   while (std::getline(manifest, path)) {
     std::ifstream file(path, std::ios::binary);
@@ -131,9 +132,9 @@ int main(int argc, char **argv) {
     if (!threads || threads > 256) {
       return 2;
     }
-    std::vector<Buffer> compressed(inputs.size());
-    std::vector<DecodedBuffer> decoded(inputs.size());
-    std::vector<std::string> errors(inputs.size());
+    List<Bytes> compressed(inputs.size());
+    List<DecodedBuffer> decoded(inputs.size());
+    List<std::string> errors(inputs.size());
     auto start = Clock::now();
     workers(inputs.size(), threads, [&](size_t i) {
       try {

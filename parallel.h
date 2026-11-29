@@ -65,7 +65,7 @@ template <class Fn> void run_workers(int threads, Fn work) {
       failure.capture();
     }
   };
-  std::vector<JoiningThread> pool;
+  List<JoiningThread> pool;
   try {
     for (int t = 1; t < threads; ++t) {
       pool.emplace_back(worker);

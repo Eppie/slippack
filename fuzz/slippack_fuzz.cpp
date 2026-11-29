@@ -22,9 +22,9 @@ namespace {
 
 // A listing and a selective decode must agree with a successful full decode:
 // same names and sizes, and identical bytes for every selected file.
-[[maybe_unused]] void
-check_listing_and_selection(View archive, const DecodeOptions &base,
-                            const std::vector<std::pair<std::string, Bytes>> &full, uint64_t bits) {
+[[maybe_unused]] void check_listing_and_selection(View archive, const DecodeOptions &base,
+                                                  const List<std::pair<std::string, Bytes>> &full,
+                                                  uint64_t bits) {
   auto listing = list_archive(archive, base.limits);
   if (listing.entries.size() != full.size()) {
     std::abort();
@@ -103,8 +103,8 @@ namespace {
 // u16 len (little-endian) + bytes, each clamped to what remains. A buffer that
 // doesn't fit the scheme still yields one file (the whole remainder), so a raw
 // real-.slp seed round-trips as a single file.
-std::vector<std::span<const uint8_t>> split(const uint8_t *data, size_t size) {
-  std::vector<std::span<const uint8_t>> files;
+Buffer<std::span<const uint8_t>> split(const uint8_t *data, size_t size) {
+  Buffer<std::span<const uint8_t>> files;
   if (size == 0) {
     files.emplace_back(data, (size_t)0);
     return files;
@@ -139,7 +139,7 @@ std::vector<std::span<const uint8_t>> split(const uint8_t *data, size_t size) {
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   auto files = split(data, size);
-  std::vector<ArchiveInput> inputs;
+  List<ArchiveInput> inputs;
   for (size_t i = 0; i < files.size(); ++i) {
     inputs.push_back({"file-" + std::to_string(i),
                       [view = files[i]] { return Bytes(view.begin(), view.end()); }});
@@ -154,7 +154,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const uint64_t budgets[] = {encode.pool_bytes, 0, 256, 65536};
   encode.pool_bytes = budgets[bits & 3];
   auto packed = encode_archive(inputs, encode);
-  std::vector<std::pair<std::string, Bytes>> full(files.size());
+  List<std::pair<std::string, Bytes>> full(files.size());
   size_t decoded = 0;
   decode_archive(packed.bytes, {}, [&](DecodedFile file) {
     auto index = size_t(std::stoul(file.name.substr(5)));
@@ -189,7 +189,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     memcpy(&value, data + 4 + i * width, width);
     f.vals.push_back(value);
   }
-  std::vector<DictField> fields{f}, restored{f};
+  List<DictField> fields{f}, restored{f};
   uint8_t transform = 1 + (data[2] & 3);
   auto dictionary = dictionary_forward(fields, transform);
   std::fill(restored[0].vals.begin(), restored[0].vals.end(), 0);
@@ -205,7 +205,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   Buf packed;
   pack_records(records, count, width, 3, packed, nullptr);
   Reader r{packed.data(), packed.data() + packed.size()};
-  std::vector<uint8_t> output;
+  Buffer<uint8_t> output;
   unpack_records(r, count, width, output);
   if (r.p != r.end || output != records) {
     abort();
@@ -238,7 +238,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t length) {
   Buf packed;
   pack_records(records, count, width, 3, packed, nullptr, 0x38);
   Reader r{packed.data(), packed.data() + packed.size()};
-  std::vector<uint8_t> restored;
+  Buffer<uint8_t> restored;
   unpack_records(r, count, width, restored);
   if (r.p != r.end || restored != records) {
     abort();
@@ -269,7 +269,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   options.limits.records = 65536;
   options.limits.files = 256;
   options.limits.pools = 256;
-  std::vector<std::pair<std::string, Bytes>> full;
+  List<std::pair<std::string, Bytes>> full;
   bool decoded = false;
   try {
     decode_archive({data, size}, options, [&](DecodedFile file) {

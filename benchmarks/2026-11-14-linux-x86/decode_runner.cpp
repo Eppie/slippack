@@ -35,7 +35,7 @@ int main(int argc, char **argv) try {
   if (!manifest) {
     throw Error("cannot open manifest");
   }
-  std::vector<Bytes> inputs;
+  List<Bytes> inputs;
   std::unordered_map<std::string, size_t> indexes;
   std::string path;
   uint64_t raw = 0;
@@ -49,7 +49,7 @@ int main(int argc, char **argv) try {
   }
   std::cout << "{\"ready\":true,\"files\":" << inputs.size() << ",\"raw_bytes\":" << raw << "}"
             << std::endl;
-  std::map<std::string, std::vector<Bytes>> archives;
+  std::map<std::string, List<Bytes>> archives;
   std::string layout;
   while (std::cin >> layout) {
     if (layout != "separate" && layout != "grouped") {
@@ -63,8 +63,8 @@ int main(int argc, char **argv) try {
             read_bytes(std::filesystem::path(argv[2]) / layout / (std::to_string(i) + ".slpc")));
       }
     }
-    std::vector<OutputBytes> restored(inputs.size());
-    std::vector<unsigned> seen(inputs.size());
+    List<Bytes> restored(inputs.size());
+    Buffer<unsigned> seen(inputs.size());
     DecodeOptions options;
     options.threads = 1;
     auto start = std::chrono::steady_clock::now();

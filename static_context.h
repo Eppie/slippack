@@ -95,7 +95,7 @@ inline Bytes context_encode(View input, View contexts) {
   }();
   Scratch<std::array<uint32_t, 256>> h(active * bins);
   std::fill(h.data.begin(), h.data.end(), std::array<uint32_t, 256>{});
-  std::vector<uint32_t> prior_counts(active * bins, 0);
+  Buffer<uint32_t> prior_counts(active * bins, 0);
   uint8_t previous = 0, pc = 255;
   for (size_t i = 0; i < input.size(); ++i) {
     unsigned c = contexts.empty() ? 0 : contexts[i];
@@ -107,8 +107,8 @@ inline Bytes context_encode(View input, View contexts) {
     prior_counts[ids[c] * bins + bucket[previous]]++;
     previous = input[i];
   }
-  std::vector<Model> models;
-  std::vector<uint16_t> map(nc * 256);
+  Buffer<Model> models;
+  Buffer<uint16_t> map(nc * 256);
   Bytes out{uint8_t(nc)};
   for (unsigned c = 0; c < nc; ++c) {
     // Unused semantic classes need only the implicit constant-zero tree.
@@ -128,7 +128,7 @@ inline Bytes context_encode(View input, View contexts) {
       }
     }
     root.cost = context_cost(root.hist);
-    std::vector<ContextTree> leaves{root};
+    Buffer<ContextTree> leaves{root};
     for (size_t k = 0; counts[c] && k < leaves.size() && leaves.size() < 16; ++k) {
       if (leaves[k].end == leaves[k].begin + 1) {
         continue;
@@ -249,10 +249,10 @@ inline Bytes context_decode_precision(Reader &r, uint32_t n, View contexts,
   require(nc == 1 || nc == ProfileCount, "context class count");
   require(nc == 1 || contexts.size() == n, "context dimensions");
   unsigned model_count = 0, zero_model = UINT32_MAX;
-  std::vector<uint16_t> map(nc * 256);
+  Buffer<uint16_t> map(nc * 256);
   // One load supplies the symbol, frequency-minus-one, and CDF offset.
   // Each occupies 8/12/12 bits respectively.
-  std::vector<uint32_t, slippack::OutputAllocator<uint32_t>> lookup;
+  slippack::Buffer<uint32_t> lookup;
   for (unsigned c = 0; c < nc; ++c) {
     unsigned count = r.byte();
     if (!count) {
@@ -260,7 +260,7 @@ inline Bytes context_decode_precision(Reader &r, uint32_t n, View contexts,
       if (zero_model == UINT32_MAX) {
         zero_model = model_count++;
         size_t begin = lookup.size();
-        lookup.resize(begin + scale);
+        lookup.resize(begin + scale, slippack::uninitialized);
         for (unsigned slot = 0; slot < scale; ++slot) {
           lookup[begin + slot] = ((scale - 1) << 20) | (slot << 8);
         }
@@ -291,7 +291,7 @@ inline Bytes context_decode_precision(Reader &r, uint32_t n, View contexts,
       }
       unsigned sum = 0;
       size_t model_begin = lookup.size();
-      lookup.resize(model_begin + scale);
+      lookup.resize(model_begin + scale, slippack::uninitialized);
       for (unsigned b = 0; b < 256; ++b) {
         size_t at = model_begin + sum;
         sum += freq[b];
@@ -330,7 +330,7 @@ inline Bytes context_decode_precision(Reader &r, uint32_t n, View contexts,
   } else if (nc == 1) {
     // Fetch the next model alongside the coding entry instead of following
     // a dependent map lookup. A byte side array avoids doubling table size.
-    slippack::OutputBytes next_model(lookup.size());
+    slippack::Bytes next_model(lookup.size(), slippack::uninitialized);
     // All slots in a symbol's CDF interval share its next-model ID.
     for (size_t at = 0; at < lookup.size();) {
       uint32_t entry = lookup[at];
