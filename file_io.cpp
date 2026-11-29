@@ -135,8 +135,7 @@ Bytes read_file(const fs::path &path, uint64_t limit) {
   auto length = input.tellg();
   require(length >= 0 && uint64_t(length) <= limit && uint64_t(length) <= SIZE_MAX,
           "input exceeds size limit or cannot be sized");
-  Bytes bytes{};
-  bytes.resize(size_t(length));
+  Bytes bytes(size_t(length), uninitialized);
   input.seekg(0);
   if (!bytes.empty()) {
     input.read(reinterpret_cast<char *>(bytes.data()), std::streamsize(bytes.size()));
@@ -275,7 +274,7 @@ struct ExtractionWriter::Impl {
     std::unique_lock lock(mutex);
     space.wait(lock, [&] {
       return done || (queue.size() < 48 &&
-                      (queue.empty() || queued_bytes + file.bytes.size() <= (256ull << 20)));
+                      (queue.empty() || queued_bytes + file.bytes.size() <= (64ull << 20)));
     });
     if (error) {
       std::rethrow_exception(error);

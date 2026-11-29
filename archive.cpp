@@ -1357,9 +1357,20 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
     }
     parallel_for(next - first, threads,
                  [&](size_t i) { prepare_file(plans[chosen[first + i]], metadata); });
+    // Largest files first, and each file's tasks together, largest first.
+    // Workers then finish files one after another, so a file's records are
+    // freed when it is assembled rather than when the whole wave ends, and
+    // memory tracks the files in flight instead of the wave.
+    Buffer<size_t> order(next - first, uninitialized);
+    for (size_t i = 0; i < order.size(); ++i) {
+      order[i] = chosen[first + i];
+    }
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return plans[a].origSize != plans[b].origSize ? plans[a].origSize > plans[b].origSize : a < b;
+    });
     List<DecTask> tasks;
-    for (size_t index = first; index < next; ++index) {
-      auto &dp = plans[chosen[index]];
+    for (size_t index : order) {
+      auto &dp = plans[index];
       size_t before = tasks.size();
       if (dp.raw) {
         tasks.push_back(DecTask::raw(dp));
@@ -1383,9 +1394,9 @@ DecodeResult decode_archive(View arc, const DecodeOptions &options, FileSink sin
         tasks.emplace_back(dp, [] {}, 0);
       }
       dp.pending.store(narrow(tasks.size() - before));
+      std::sort(tasks.begin() + before, tasks.end(),
+                [](const DecTask &a, const DecTask &b) { return a.est > b.est; });
     }
-    std::sort(tasks.begin(), tasks.end(),
-              [](const DecTask &a, const DecTask &b) { return a.est > b.est; });
     parallel_for(tasks.size(), threads, [&](size_t i) {
       auto &t = tasks[i];
       t.run();

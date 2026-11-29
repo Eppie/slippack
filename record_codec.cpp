@@ -126,7 +126,8 @@ static inline void tile16(const uint8_t *src, size_t sStride, uint8_t *dst, size
 
 // records (count × size) → planes (size × count)
 static void transpose_fwd(std::span<const uint8_t> recs, uint32_t count, uint32_t size, Buf &out) {
-  out.resize(recs.size());
+  // Every byte is written below: full tiles, tail-width tiles, and both edges.
+  out.resize(recs.size(), uninitialized);
   const uint8_t *in = recs.data();
   uint32_t iTiles = count & ~15u, jTiles = size & ~15u;
   for (uint32_t j = 0; j < jTiles; j += 16) {

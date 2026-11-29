@@ -107,6 +107,10 @@ the encoder speed experiments rejected at level 3.
 - **Decoding is a dependency graph.** Pools decode first; ordering them late
   serializes every file's assembly behind them. Dedicated writer threads behind
   a bounded queue keep decode workers off the file system.
+- **Finishing files in turn bounds decode memory.** Sorting a wave's tasks
+  by size across files kept every file's records alive until the wave ended:
+  543 MB peak to test a 442 MB archive. Keeping each file's tasks together
+  peaks at 87 MB and decodes 17% faster on one thread, 44% on sixteen.
 - **Encoding admits files through a window** and frees each file's parse
   buffers when its last task retires, which bounds memory.
 - **Profile-guided builds** encode 10% to 14% faster than `-O3` on 521 replays
